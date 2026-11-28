@@ -2,7 +2,7 @@ import { RNNOISE_FRAME_SAMPLES, RNNOISE_PCM_SCALE, SILENCE_FLOOR_DB } from './co
 
 const FLOAT32_BYTES = 4;
 
-export const createRnnoiseLoader = (importFactoryModule) => async () => {
+export const createRnnoiseLoader = (importFactoryModule, moduleUrl = null) => Object.assign(async () => {
   const factory = (await importFactoryModule()).default;
   const wasm = await factory();
   const inputPtr = wasm._malloc(RNNOISE_FRAME_SAMPLES * FLOAT32_BYTES);
@@ -28,4 +28,4 @@ export const createRnnoiseLoader = (importFactoryModule) => async () => {
     return out;
   };
   return { score, denoisedEnergyDb, denoisedFrame };
-};
+}, { moduleUrl });

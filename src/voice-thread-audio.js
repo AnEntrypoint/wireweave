@@ -1,4 +1,6 @@
-import { createVoiceDetector, createStreamTap, STOP_THRESHOLD } from './vad/index.js';
+import { STOP_THRESHOLD } from './vad/index.js';
+import { createLaneStreamTap } from './vad/stream-tap.js';
+import { openLaneAnalysis } from './lane-host.js';
 
 export const CATCHUP = Object.freeze({
   sampleRate: 24000,
@@ -35,7 +37,7 @@ export const CATCHUP = Object.freeze({
 });
 
 const FRAME_BYTES = CATCHUP.frameSamples * 2;
-const QUEUE_LIMIT = 200;
+export const QUEUE_LIMIT = 200;
 
 export class PcmBudget {
   constructor(maxBytes = CATCHUP.budgetBytes) {
@@ -326,7 +328,7 @@ export const encodeWav = (pcm, sampleRate = CATCHUP.sampleRate) => {
   return bytes;
 };
 
-class AreaDownsampler {
+export class AreaDownsampler {
   constructor(fromRate, toRate) {
     this.ratio = fromRate / toRate;
     this.acc = 0;
@@ -371,43 +373,21 @@ export const frameDb = (frame) => {
   return 20 * Math.log10(Math.sqrt(sum / frame.length) / 32768 + 1e-9);
 };
 
-const toInt16 = (v) => Math.max(-32768, Math.min(32767, Math.round(v * 32767)));
+export const toInt16 = (v) => Math.max(-32768, Math.min(32767, Math.round(v * 32767)));
 
-export const createLaneTap = async ({ ctx, stream, ring, loader, profile = null }) => {
-  const frameQueue = [];
-  const labelQueue = [];
-  const detector = createVoiceDetector({
-    loader,
+export const createLaneTap = async ({ ctx, stream, ring, loader }) => {
+  const lane = await openLaneAnalysis({
+    moduleUrl: loader.moduleUrl,
     sampleRate: ctx.sampleRate,
-    profile,
-    onFrame: (f) => labelQueue.push(f.smoothed >= CATCHUP.voicedLabelThreshold)
+    onFrames: (pcm, voiced) => ring.push(pcm, voiced)
   });
-  await detector.ready;
-  const down = new AreaDownsampler(ctx.sampleRate, CATCHUP.sampleRate);
-  const guard = new SpeechGuard();
-  let frame = new Int16Array(CATCHUP.frameSamples);
-  let filled = 0;
-  const tap = await createStreamTap({
-    ctx,
-    stream,
-    onSamples: (samples) => {
-      detector.push(samples);
-      down.process(samples, (v) => {
-        frame[filled++] = toInt16(v);
-        if (filled === CATCHUP.frameSamples) { frameQueue.push(frame); frame = new Int16Array(CATCHUP.frameSamples); filled = 0; }
-      });
-      while (frameQueue.length && labelQueue.length) {
-        const pcm = frameQueue.shift();
-        ring.push(pcm, guard.protects(frameDb(pcm), labelQueue.shift()));
-      }
-      if (frameQueue.length > QUEUE_LIMIT) frameQueue.splice(0, frameQueue.length - QUEUE_LIMIT);
-      if (labelQueue.length > QUEUE_LIMIT) labelQueue.splice(0, labelQueue.length - QUEUE_LIMIT);
-    }
-  });
-  return { close: () => tap.close() };
+  try {
+    const tap = await createLaneStreamTap({ ctx, stream, port: lane.port });
+    return { close() { tap.close(); lane.close(); } };
+  } catch (e) { lane.close(); throw e; }
 };
 
-export const createLaneTaps = ({ voice, thread, loader, profile = null, budget = new PcmBudget(), nameOf = (key) => key.slice(0, 8), onWarning = null }) => {
+export const createLaneTaps = ({ voice, thread, loader, budget = new PcmBudget(), nameOf = (key) => key.slice(0, 8), onWarning = null }) => {
   const entries = new Map();
   const open = async (key, stream) => {
     if (!stream) return;
@@ -425,7 +405,7 @@ export const createLaneTaps = ({ voice, thread, loader, profile = null, budget =
     entry.tap?.close();
     entry.tap = null;
     try {
-      const tap = await createLaneTap({ ctx, stream, ring: entry.ring, loader, profile });
+      const tap = await createLaneTap({ ctx, stream, ring: entry.ring, loader });
       if (entry.stream !== stream || !entries.has(key)) tap.close();
       else entry.tap = tap;
     } catch (e) { onWarning?.('catch-up capture unavailable for a speaker: ' + e.message); }
