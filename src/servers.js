@@ -7,6 +7,20 @@ const SERVER_KIND = 34550;
 const ZERO_OWNER = '0'.repeat(64);
 const OWN_DTAG_NAMESPACES = ['channels', 'roles', 'settings', 'selfroles', 'discover'];
 const MEMBER_KINDS = [42, 7];
+const ICON_MAX = 500;
+
+export const validIcon = (value) => {
+  if (typeof value !== 'string' || value.length > ICON_MAX || /[\s"'<>]/.test(value)) return null;
+  try { return new URL(value).protocol === 'https:' ? value : null; } catch { return null; }
+};
+
+const iconTags = (icon) => (validIcon(icon) ? [['icon', icon]] : []);
+
+const isStaleNameEvent = (server, event) => {
+  if (!Number.isFinite(server.nameAt) || !Number.isFinite(event.created_at)) return false;
+  if (event.created_at !== server.nameAt) return event.created_at < server.nameAt;
+  return String(event.id) >= String(server.nameEventId);
+};
 
 export const isTombstone = (event) => !!event && event.kind === SERVER_KIND && Array.isArray(event.tags) && event.tags.some((t) => t[0] === 'deleted' && t[1] === '1');
 
@@ -62,9 +76,12 @@ export class Servers extends EventTarget {
     if (this.deleted.has(serverId)) return;
     const name = nameTag ? nameTag[1] : serverId.slice(0, 8);
     const iconColor = colorTag && /^#[0-9a-fA-F]{6}$/.test(colorTag[1]) ? colorTag[1] : '#5865F2';
+    const icon = validIcon((event.tags.find(t => t[0] === 'icon') || [])[1]);
     const existing = this.servers.find(s => s.id === serverId);
-    if (existing) { existing.name = name; existing.iconColor = iconColor; existing.ownerId = event.pubkey; this.servers = [...this.servers]; }
-    else this.servers = [...this.servers, { id: serverId, name, iconColor, ownerId: event.pubkey }];
+    if (existing && isStaleNameEvent(existing, event)) return;
+    const stamp = { nameAt: event.created_at, nameEventId: event.id };
+    if (existing) { Object.assign(existing, { name, iconColor, icon, ownerId: event.pubkey }, stamp); this.servers = [...this.servers]; }
+    else this.servers = [...this.servers, { id: serverId, name, iconColor, icon, ownerId: event.pubkey, ...stamp }];
     this._persist();
     this._emit('updated', { servers: this.servers });
   }
@@ -164,18 +181,19 @@ export class Servers extends EventTarget {
     name = (name || '').trim();
     if (!name) throw new Error('server name cannot be empty');
     const dTag = serverId.split(':')[1];
-    const signed = await this.auth.sign({ kind: 34550, created_at: replaceableTs(), tags: [['d', dTag], ['name', name], ['color', iconColor]], content: '' });
-    this.pool.publish(signed);
     const s = this.servers.find(x => x.id === serverId);
-    if (s) { s.name = name; s.iconColor = iconColor; this.servers = [...this.servers]; this._persist(); this._emit('updated', { servers: this.servers }); }
+    const signed = await this.auth.sign({ kind: 34550, created_at: replaceableTs(), tags: [['d', dTag], ['name', name], ['color', iconColor], ...iconTags(s && s.icon)], content: '' });
+    this.pool.publish(signed);
+    if (s) { Object.assign(s, { name, iconColor, nameAt: signed.created_at, nameEventId: signed.id }); this.servers = [...this.servers]; this._persist(); this._emit('updated', { servers: this.servers }); }
   }
 
-  async create(name, iconColor = '#5865F2') {
+  async create(name, iconColor = '#5865F2', icon = null) {
     const dTag = Math.random().toString(36).slice(2, 10);
     const serverId = this.auth.pubkey + ':' + dTag;
-    const signed = await this.auth.sign({ kind: 34550, created_at: replaceableTs(), tags: [['d', dTag], ['name', name], ['color', iconColor]], content: '' });
+    const logo = validIcon(icon);
+    const signed = await this.auth.sign({ kind: 34550, created_at: replaceableTs(), tags: [['d', dTag], ['name', name], ['color', iconColor], ...iconTags(logo)], content: '' });
     this.pool.publish(signed);
-    this.servers = [...this.servers, { id: serverId, name, iconColor, ownerId: this.auth.pubkey }];
+    this.servers = [...this.servers, { id: serverId, name, iconColor, icon: logo, ownerId: this.auth.pubkey, nameAt: signed.created_at, nameEventId: signed.id }];
     this._persist();
     await this.switchTo(serverId);
   }
