@@ -1,5 +1,6 @@
 export const HUB_SILENCE_FLOOR_MS = 4000;
 export const HUB_SILENCE_CEIL_MS = 8000;
+export const STABLE_HUB_HOLD_MS = 12000;
 export const STALL_GAP_MS = 2500;
 export const STALL_GRACE_MS = 1500;
 const JITTER_DECAY = 0.9;
@@ -45,7 +46,10 @@ export const silenceMs = (link, now) => {
   return at ? now - at : 0;
 };
 
-export const thresholdMs = (link) => Math.min(HUB_SILENCE_CEIL_MS, Math.max(HUB_SILENCE_FLOOR_MS, link.jitter * JITTER_FACTOR));
+export const thresholdMs = (link, held = false) => {
+  const base = Math.min(HUB_SILENCE_CEIL_MS, Math.max(HUB_SILENCE_FLOOR_MS, link.jitter * JITTER_FACTOR));
+  return held ? Math.max(base, STABLE_HUB_HOLD_MS) : base;
+};
 
 export const linkAlive = (peer, now) => {
   if (!peer) return false;

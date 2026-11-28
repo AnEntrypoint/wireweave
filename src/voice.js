@@ -1,7 +1,7 @@
 import { replaceableTs } from './dtag.js';
 import { createStreamTap } from './vad/stream-tap.js';
 import { deriveRoomId } from './voice-room-id.js';
-import { STALL_GAP_MS, STALL_GRACE_MS, linkOf, noteHeartbeat, noteTransport, transportBytes, silenceMs, thresholdMs, linkAlive } from './hub-liveness.js';
+import { STABLE_HUB_HOLD_MS, STALL_GAP_MS, STALL_GRACE_MS, linkOf, noteHeartbeat, noteTransport, transportBytes, silenceMs, thresholdMs, linkAlive } from './hub-liveness.js';
 
 
 const DEFAULT_ICE_SERVERS = [
@@ -1200,7 +1200,7 @@ export class VoiceSession extends EventTarget {
     this._sfuSampleLink(hubPeer);
     if (now < (this.sfu.calmAt || 0)) return;
     const link = linkOf(hubPeer);
-    if (silenceMs(link, now) > thresholdMs(link)) this._sfuOnHubLost(true);
+    if (silenceMs(link, now) > thresholdMs(link, !!this.sfu.seen.get(this.sfu.hub)?.stable)) this._sfuOnHubLost(true);
   }
   _relayMapFor(peer) {
     const out = {};
@@ -1310,10 +1310,11 @@ export class VoiceSession extends EventTarget {
     const live = new Map();
     live.set(this.auth.pubkey, { claim: this._sfuOwnClaim(), cls: this.sfu.myClass || 0, stable: this.stableRelay, ts: Infinity, joinTs: this._joinTs || 0 });
     for (const [pk, seen] of this.sfu.seen) {
-      if (now - seen.at > PEER_STALE_MS && !(pk === this.sfu.hub && linkAlive(this.peers.get(pk), now))) continue;
+      const held = pk === this.sfu.hub && seen.stable && now - seen.at <= STABLE_HUB_HOLD_MS;
+      if (now - seen.at > PEER_STALE_MS && !held && !(pk === this.sfu.hub && linkAlive(this.peers.get(pk), now))) continue;
       const suspectedAt = this.sfu.suspect.get(pk);
       if (suspectedAt && seen.at <= suspectedAt) continue;
-      live.set(pk, { claim: seen.claim, cls: seen.cls, stable: !!seen.stable, ts: seen.ts, joinTs: seen.joinTs, lapsed: now - seen.at > PRESENCE_LAPSE_MS && !(pk === this.sfu.hub && linkAlive(this.peers.get(pk), now)) });
+      live.set(pk, { claim: seen.claim, cls: seen.cls, stable: !!seen.stable, ts: seen.ts, joinTs: seen.joinTs, lapsed: now - seen.at > PRESENCE_LAPSE_MS && !held && !(pk === this.sfu.hub && linkAlive(this.peers.get(pk), now)) });
     }
     return live;
   }
