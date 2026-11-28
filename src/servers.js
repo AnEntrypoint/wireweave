@@ -195,6 +195,7 @@ export class Servers extends EventTarget {
     this.pool.publish(signed);
     this.servers = [...this.servers, { id: serverId, name, iconColor, icon: logo, ownerId: this.auth.pubkey, nameAt: signed.created_at, nameEventId: signed.id }];
     this._persist();
+    this._emit('updated', { servers: this.servers });
     await this.switchTo(serverId);
   }
 
