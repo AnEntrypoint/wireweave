@@ -12,7 +12,7 @@ export const CATCHUP = Object.freeze({
   prePadMs: 300,
   postPadMs: 200,
   minSkipMs: 200,
-  followTailMs: 900,
+  followTailMs: 300,
   holeMinMs: 60,
   holeHoldMs: 2500,
   holeRecheckMs: 250,
