@@ -63,7 +63,7 @@ export class VoiceSession extends EventTarget {
     onAudioTrack = null, onVideoTrack = null, createPeerConnection = defaultCreatePeerConnection,
     pttMode = true, micSensitivity = SPEAKER_ACTIVE_RMS, noiseSuppression = true,
     echoCancellation = true, autoGainControl = true, audioQuality = DEFAULT_AUDIO_QUALITY, dtx = true, fec = true,
-    forceRelay = false, createClipVad = null
+    forceRelay = false, createClipVad = null, stableRelay = false
   }) {
     super();
     if (!fsm || !xstate || !relayPool || !auth || !mediaDevices) throw new Error('VoiceSession: missing deps');
@@ -96,6 +96,7 @@ export class VoiceSession extends EventTarget {
     this.fec = !!fec;
 
     this.forceRelay = !!forceRelay;
+    this.stableRelay = !!stableRelay;
 
     this.createClipVad = createClipVad;
     this.clipVad = null;
@@ -646,7 +647,7 @@ export class VoiceSession extends EventTarget {
     const signed = await this.auth.sign({
       kind: 30078, created_at: replaceableTs(),
       tags: [['d', 'zellous-voice:' + this.roomId], ['action', action], ['channel', this.channelName], ['server', this.serverId]],
-      content: JSON.stringify({ action, name: this.displayName, channel: this.channelName, muted: !!this.userMuted, ts: Date.now(), rttScores, capScores, reflexive, uplinkKbps, uplinkClass, hub: this._sfuOwnClaim() })
+      content: JSON.stringify({ action, name: this.displayName, channel: this.channelName, muted: !!this.userMuted, ts: Date.now(), rttScores, capScores, reflexive, uplinkKbps, uplinkClass, hub: this._sfuOwnClaim(), ...(this.stableRelay ? { stableRelay: true } : {}) })
     });
     this.pool.publish(signed);
   }
@@ -716,7 +717,7 @@ export class VoiceSession extends EventTarget {
     if (data.action !== 'leave' && prev && (data.ts || 0) < prev.ts) return;
     const reborn = data.action === 'join' && !!prev && (data.ts || 0) > prev.ts;
     if (data.action === 'leave') { this.sfu.seen.delete(event.pubkey); this.sfu.suspect.delete(event.pubkey); }
-    else this.sfu.seen.set(event.pubkey, { at: Date.now() - Math.min(Math.max(0, Date.now() - (data.ts || 0)), PRESENCE_LIVE_MS), claim: data.hub || null, cls: typeof data.uplinkClass === 'number' ? data.uplinkClass : 0, ts: data.ts || 0, joinTs: data.action === 'join' ? (data.ts || 0) : (prev ? prev.joinTs : 0) });
+    else this.sfu.seen.set(event.pubkey, { at: Date.now() - Math.min(Math.max(0, Date.now() - (data.ts || 0)), PRESENCE_LIVE_MS), claim: data.hub || null, cls: typeof data.uplinkClass === 'number' ? data.uplinkClass : 0, stable: data.stableRelay === true, ts: data.ts || 0, joinTs: data.action === 'join' ? (data.ts || 0) : (prev ? prev.joinTs : 0) });
     if (reborn) this._sfuReborn(event.pubkey);
     if (data.rttScores) this.sfu.rttMatrix.set(event.pubkey, data.rttScores);
     if (data.capScores || data.uplinkKbps != null) {
@@ -1307,12 +1308,12 @@ export class VoiceSession extends EventTarget {
   _sfuLiveSet() {
     const now = Date.now();
     const live = new Map();
-    live.set(this.auth.pubkey, { claim: this._sfuOwnClaim(), cls: this.sfu.myClass || 0, ts: Infinity, joinTs: this._joinTs || 0 });
+    live.set(this.auth.pubkey, { claim: this._sfuOwnClaim(), cls: this.sfu.myClass || 0, stable: this.stableRelay, ts: Infinity, joinTs: this._joinTs || 0 });
     for (const [pk, seen] of this.sfu.seen) {
       if (now - seen.at > PEER_STALE_MS && !(pk === this.sfu.hub && linkAlive(this.peers.get(pk), now))) continue;
       const suspectedAt = this.sfu.suspect.get(pk);
       if (suspectedAt && seen.at <= suspectedAt) continue;
-      live.set(pk, { claim: seen.claim, cls: seen.cls, ts: seen.ts, joinTs: seen.joinTs, lapsed: now - seen.at > PRESENCE_LAPSE_MS && !(pk === this.sfu.hub && linkAlive(this.peers.get(pk), now)) });
+      live.set(pk, { claim: seen.claim, cls: seen.cls, stable: !!seen.stable, ts: seen.ts, joinTs: seen.joinTs, lapsed: now - seen.at > PRESENCE_LAPSE_MS && !(pk === this.sfu.hub && linkAlive(this.peers.get(pk), now)) });
     }
     return live;
   }
@@ -1343,7 +1344,8 @@ export class VoiceSession extends EventTarget {
   _sfuPick(live) {
     const tally = new Map();
     for (const [, v] of live) if (v.claim && live.has(v.claim) && v.ts >= live.get(v.claim).joinTs) tally.set(v.claim, (tally.get(v.claim) || 0) + 1);
-    const pool = tally.size ? [...tally.keys()] : [...live.keys()];
+    const stable = [...live].filter(([, v]) => v.stable && !v.lapsed).map(([pk]) => pk);
+    const pool = stable.length ? stable : tally.size ? [...tally.keys()] : [...live.keys()];
     pool.sort((a, b) => ((tally.get(b) || 0) - (tally.get(a) || 0)) || (Number(!!live.get(a).lapsed) - Number(!!live.get(b).lapsed)) || (live.get(b).cls - live.get(a).cls) || (a > b ? -1 : 1));
     return pool[0];
   }

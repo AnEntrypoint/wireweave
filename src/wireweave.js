@@ -113,8 +113,8 @@ export const createWireweave = ({
   });
 
   let voice = null;
-  const ensureVoice = ({ serverId, displayName, onAudioTrack, onVideoTrack }) => {
-    if (!voice) voice = createVoiceSession({ fsm, xstate, relayPool: pool, auth, mediaDevices, bans, serverId, onAudioTrack, onVideoTrack });
+  const ensureVoice = ({ serverId, displayName, onAudioTrack, onVideoTrack, stableRelay = false }) => {
+    if (!voice) voice = createVoiceSession({ fsm, xstate, relayPool: pool, auth, mediaDevices, bans, serverId, onAudioTrack, onVideoTrack, stableRelay });
     else voice.serverId = serverId;
     return voice;
   };
