@@ -57,13 +57,15 @@ export class Servers extends EventTarget {
       const unresolved = joined.filter(sid => { const p = sid.split(':'); return p.length === 2 && p[0] !== this.auth.pubkey; });
       const byAuthor = {};
       unresolved.forEach(sid => { const [author, dTag] = sid.split(':'); (byAuthor[author] = byAuthor[author] || []).push(dTag); });
-      Object.keys(byAuthor).forEach(author => {
-        this.pool.subscribe('joined-server-' + author.slice(0, 8),
-          [{ kinds: [34550], authors: [author], '#d': byAuthor[author] }],
-          (ev) => { if (ev.pubkey === author) this._handleEvent(ev); });
-      });
+      Object.keys(byAuthor).forEach(author => this._resolveJoined(author, byAuthor[author]));
     } catch {}
     this._emit('updated', { servers: this.servers });
+  }
+
+  _resolveJoined(author, dTags) {
+    this.pool.subscribe('joined-server-' + author.slice(0, 8) + '-' + dTags.join(','),
+      [{ kinds: [34550], authors: [author], '#d': dTags }],
+      (ev) => { if (ev.pubkey === author) this._handleEvent(ev); });
   }
 
   _handleEvent(event) {
@@ -207,6 +209,8 @@ export class Servers extends EventTarget {
       if (!joined.includes(serverId)) { joined.push(serverId); safeSetItem(this.storage, this, 'zn_joined_servers', JSON.stringify(joined)); }
     } catch {}
     if (!this.servers.find(s => s.id === serverId)) { this.servers = [...this.servers, { id: serverId, name: name || serverId.slice(0, 8), iconColor }]; this._persist(); this._emit('updated', { servers: this.servers }); }
+    const [author, dTag] = serverId.split(':');
+    if (serverId.split(':').length === 2 && author !== this.auth.pubkey && author !== ZERO_OWNER) this._resolveJoined(author, [dTag]);
     if (select) await this.switchTo(serverId);
   }
 
