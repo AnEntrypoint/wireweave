@@ -875,7 +875,7 @@ export class VoiceSession extends EventTarget {
         this._sfuRelayAll();
       }
 
-      if (pc.connectionState === 'disconnected' && this.sfu.hub === peerPubkey && !peer.hubTimer) peer.hubTimer = setTimeout(() => { peer.hubTimer = null; this._sfuOnHubLost(); }, HUB_DISCONNECT_MS);
+      if (pc.connectionState === 'disconnected' && this.sfu.hub === peerPubkey && !peer.hubTimer) peer.hubTimer = setTimeout(() => { peer.hubTimer = null; this._sfuHubDisconnectGrace(peerPubkey); }, HUB_DISCONNECT_MS);
       if (pc.connectionState === 'disconnected') { if (peer.connectTimer) { clearTimeout(peer.connectTimer); peer.connectTimer = null; } fsmActor.send({ type: 'disconnect' }); peer.disconnectTimer = setTimeout(() => this._doIceRestart(peer, peerPubkey, fsmActor), DISCONNECT_GRACE); this._setConnectionQuality(peerPubkey, 'poor'); }
       if (pc.connectionState === 'failed') this._doIceRestart(peer, peerPubkey, fsmActor);
       if (pc.connectionState === 'closed') { this._closePeer(peerPubkey); if (this.sfu.hub === peerPubkey) this._sfuOnHubLost(); }
@@ -1354,9 +1354,12 @@ export class VoiceSession extends EventTarget {
   _sfuHubContradicted(live) {
     const hub = this.sfu.hub;
     if (!hub || hub === this.auth.pubkey || this.peers.get(hub)?.pc?.connectionState === 'connected') return false;
+    const hubPeer = this.peers.get(hub);
+    const hubLink = hubPeer && linkOf(hubPeer);
+    if (hubLink && (hubLink.hbAt || hubLink.netAt) && this.sfu.seen.get(hub)?.stable && silenceMs(hubLink, Date.now()) <= STABLE_HUB_HOLD_MS) return false;
     const elected = Date.now() - (this.sfu.hubAt || 0);
     if (elected < HUB_CONTRADICT_MS) return false;
-    if (this._hubConfirmed && elected >= HUB_UNCONNECTED_MS) return true;
+    if (this._hubConfirmed && elected >= (this.sfu.seen.get(hub)?.stable ? STABLE_HUB_HOLD_MS : HUB_UNCONNECTED_MS)) return true;
     for (const [pk, v] of live) {
       if (pk === hub || pk === this.auth.pubkey || !v.claim || v.claim === hub || !live.has(v.claim)) continue;
       if ((this.sfu.seen.get(pk)?.at || 0) > this.sfu.hubAt) return true;
@@ -1373,7 +1376,7 @@ export class VoiceSession extends EventTarget {
     const previous = this.sfu.hub;
     this.sfu.hub = winner;
     this.sfu.hubAt = Date.now();
-    setTimeout(() => { if (this.sfu.hub === winner) this._sfuMaybeElect(); }, HUB_UNCONNECTED_MS + 100);
+    setTimeout(() => { if (this.sfu.hub === winner) this._sfuMaybeElect(); }, (live.get(winner)?.stable ? STABLE_HUB_HOLD_MS : HUB_UNCONNECTED_MS) + 100);
     this.sfu.routeFor = null;
     try { this.sfu.actor?.send({ type: 'elect' }); } catch {}
     this.sfu.actor?.send({ type: 'elected' });
@@ -1406,6 +1409,16 @@ export class VoiceSession extends EventTarget {
       this.sfu.routeFor = null;
       this._sfuOnHubLost();
     }, HUB_ROUTE_TIMEOUT_MS);
+  }
+
+  _sfuHubDisconnectGrace(pk) {
+    const peer = this.peers.get(pk);
+    if (!peer || this.sfu.hub !== pk) return;
+    if (this.sfu.seen.get(pk)?.stable && peer.pc?.connectionState === 'disconnected' && silenceMs(linkOf(peer), Date.now()) <= STABLE_HUB_HOLD_MS) {
+      peer.hubTimer = setTimeout(() => { peer.hubTimer = null; this._sfuHubDisconnectGrace(pk); }, HUB_WATCH_MS);
+      return;
+    }
+    this._sfuOnHubLost();
   }
 
   _sfuOnHubLost(silent = false, why) {
