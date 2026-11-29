@@ -1,5 +1,7 @@
 import { dtag, replaceableTs } from './dtag.js';
 
+const CHANNELS_EOSE_WAIT_MS = 4000;
+
 const DEFAULT_CATEGORIES = [
   { id: 'general', name: 'TEXT CHANNELS', position: 0 },
   { id: 'voice', name: 'VOICE CHANNELS', position: 1 }
@@ -51,10 +53,10 @@ export class Channels extends EventTarget {
           this._emit('updated', { channels: this.channels, categories: this.categories });
         } catch {}
       },
-      () => {
+      this.pool.eoseFromAll(() => {
         if (!this.channels.length) this._setDefaults();
         onReady?.();
-      });
+      }, CHANNELS_EOSE_WAIT_MS));
   }
 
   _remember() {

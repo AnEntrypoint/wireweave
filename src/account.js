@@ -308,7 +308,7 @@ export class Account extends EventTarget {
       const subId = 'account-collect-' + Math.random().toString(36).slice(2, 9);
       const finish = () => { if (done) return; done = true; clearTimeout(timer); this.pool.unsubscribe(subId); resolve(out); };
       const timer = setTimeout(finish, timeoutMs);
-      this.pool.subscribe(subId, filters, (event) => { if (!out.find((e) => e.id === event.id)) out.push(event); }, finish);
+      this.pool.subscribe(subId, filters, (event) => { if (!out.find((e) => e.id === event.id)) out.push(event); }, this.pool.eoseFromAll(finish));
     });
   }
 

@@ -44,7 +44,7 @@ export class Profile extends EventTarget {
           if (best && best.created_at >= event.created_at) return;
           try { best = { created_at: event.created_at, profile: JSON.parse(event.content) }; } catch {}
         },
-        () => {
+        this.pool.eoseFromAll(() => {
           if (settled) return;
           settled = true;
           clearTimeout(timer);
@@ -54,7 +54,7 @@ export class Profile extends EventTarget {
             this._emit('updated', { pubkey, profile: best.profile });
           }
           resolve(best?.profile ?? cached?.profile ?? null);
-        });
+        }));
     });
   }
 

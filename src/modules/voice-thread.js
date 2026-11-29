@@ -421,7 +421,7 @@ export const fetchKeptClips = ({ relayPool, channelHex, limit = 50, timeoutMs = 
     resolve(keptClipsFromEvents(events));
   };
   const timer = setTimeout(finish, timeoutMs);
-  relayPool.subscribe(subId, [{ kinds: [VOICE_EVENT_KIND], '#e': [channelHex], '#t': [VOICE_TAG_VALUE], limit }], (event) => { if (!events.find((e) => e.id === event.id)) events.push(event); }, finish);
+  relayPool.subscribe(subId, [{ kinds: [VOICE_EVENT_KIND], '#e': [channelHex], '#t': [VOICE_TAG_VALUE], limit }], (event) => { if (!events.find((e) => e.id === event.id)) events.push(event); }, relayPool.eoseFromAll(finish));
 });
 
 const speakerOf = (voice, key) => {

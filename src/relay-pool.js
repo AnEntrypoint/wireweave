@@ -626,6 +626,22 @@ export class RelayPool extends EventTarget {
     return { id, state: rec.state, ok: rec.ok.size, failed: rec.fail.size, total: Math.max(rec.sent.size, this.connectedCount()), failures: [...rec.fail].map(([url, reason]) => ({ url, reason })) };
   }
 
+  eoseFromAll(done, timeoutMs = 0) {
+    const seen = new Set();
+    let fired = false;
+    const fire = () => {
+      if (fired) return;
+      fired = true;
+      clearTimeout(timer);
+      done();
+    };
+    const timer = timeoutMs ? setTimeout(fire, timeoutMs) : null;
+    return (url) => {
+      seen.add(url);
+      if (seen.size >= Math.max(1, this.connectedCount())) fire();
+    };
+  }
+
   connectedCount() {
     let n = 0;
     for (const [, r] of this.relays) if (r.ws?.readyState === 1) n++;
