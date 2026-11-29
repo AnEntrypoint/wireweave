@@ -1,5 +1,9 @@
 import { joinContent, greetingFor } from './membership.js';
 import { hexChannelId } from './channel-hex.js';
+import { safeImageUrl } from './account.js';
+const BRIDGE_TAG = 'zdb-bridge';
+const BRIDGE_USER_PREFIX = 'zdb-user:';
+const safeDecode = (s) => { try { return decodeURIComponent(s); } catch { return s; } };
 const TYPING_KIND = 20042;
 const TYPING_TTL_MS = 6000;
 const TYPING_THROTTLE_MS = 3000;
@@ -228,8 +232,33 @@ export class Chat extends EventTarget {
     this._emit('messages', { list: this.messages });
   }
 
+  _noteBridgeIdentity(event, tTags) {
+    if (!tTags.includes(BRIDGE_TAG)) return;
+    const tags = event.tags || [];
+    const tagged = (key) => (tags.find((t) => t[0] === key) || [])[1];
+    const legacy = tTags.find((t) => typeof t === 'string' && t.startsWith(BRIDGE_USER_PREFIX));
+    let name = String(tagged('zdb-name') || (legacy ? safeDecode(legacy.slice(BRIDGE_USER_PREFIX.length)) : '')).trim().slice(0, 64);
+    const picture = safeImageUrl(String(tagged('zdb-avatar') || ''));
+    if (!name && !picture) return;
+    const known = this._bridgeProfiles?.get(event.pubkey);
+    if (known && known.ts > event.created_at) return;
+    (this._bridgeProfiles ||= new Map()).set(event.pubkey, { ts: event.created_at, name, picture });
+    this._applyBridgeIdentity(event.pubkey);
+  }
+
+  _applyBridgeIdentity(pubkey) {
+    const b = this._bridgeProfiles?.get(pubkey);
+    if (!b) return;
+    const cur = this.profiles.get(pubkey) || {};
+    const next = { ...cur, ...(b.name ? { name: b.name } : {}), ...(b.picture ? { picture: b.picture } : {}) };
+    if (next.name === cur.name && next.picture === cur.picture) return;
+    this.profiles.set(pubkey, next);
+    this._emit('profile', { pubkey, profile: next });
+  }
+
   _eventToMsg(event) {
     const tTags = (event.tags || []).filter(t => t[0] === 't').map(t => t[1]);
+    this._noteBridgeIdentity(event, tTags);
     this._fetchProfile(event.pubkey);
     const replyTag = (event.tags || []).find(t => t[0] === 'e' && t[3] === 'reply');
     let replyTo = null;
@@ -297,7 +326,7 @@ export class Chat extends EventTarget {
         const known = this._profileEvents?.get(event.pubkey);
         if (known && known >= event.created_at) return;
         (this._profileEvents ||= new Map()).set(event.pubkey, event.created_at);
-        try { this.profiles.set(event.pubkey, JSON.parse(event.content)); this._emit('profile', { pubkey: event.pubkey, profile: this.profiles.get(event.pubkey) }); } catch {}
+        try { this.profiles.set(event.pubkey, JSON.parse(event.content)); this._applyBridgeIdentity(event.pubkey); this._emit('profile', { pubkey: event.pubkey, profile: this.profiles.get(event.pubkey) }); } catch {}
       },
       () => {
         this.pool.unsubscribe(subId);
