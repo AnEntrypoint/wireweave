@@ -11,11 +11,11 @@ const withTimeout = (promise, ms, message) => new Promise((resolve, reject) => {
 });
 
 export class RemoteSigner extends EventTarget {
-  constructor({ auth, nostrTools, nip46, storage = null } = {}) {
+  constructor({ auth, nostrTools, nip46, storage = null, requestTimeoutMs = 30000 } = {}) {
     super();
     if (!auth || !nostrTools || !nip46) throw new Error('RemoteSigner: auth + nostrTools + nip46 required');
     this.auth = auth; this.NT = nostrTools; this.nip46 = nip46; this.storage = storage;
-    this.signer = null; this.pending = null;
+    this.signer = null; this.pending = null; this.requestTimeoutMs = requestTimeoutMs;
     this.auth.addEventListener('logout', () => this._forget());
   }
 
@@ -38,10 +38,11 @@ export class RemoteSigner extends EventTarget {
   }
 
   _shim(signer) {
+    const ask = (request) => withTimeout(Promise.resolve(request).catch((e) => { throw e instanceof Error ? e : new Error(String(e)); }), this.requestTimeoutMs, 'The signer did not answer. Check that the signer app is online.');
     return {
       getPublicKey: () => signer.getPublicKey(),
-      signEvent: (event) => signer.signEvent(event),
-      nip44: { encrypt: (pk, text) => signer.nip44Encrypt(pk, text), decrypt: (pk, payload) => signer.nip44Decrypt(pk, payload) }
+      signEvent: (event) => ask(signer.signEvent(event)),
+      nip44: { encrypt: (pk, text) => ask(signer.nip44Encrypt(pk, text)), decrypt: (pk, payload) => ask(signer.nip44Decrypt(pk, payload)) }
     };
   }
 
@@ -64,7 +65,7 @@ export class RemoteSigner extends EventTarget {
     const sk = this.NT.generateSecretKey();
     const signer = this.nip46.BunkerSigner.fromBunker(sk, bp, { onauth: (url) => this._emit('auth', { url }) });
     try { await withTimeout(signer.connect(), timeoutMs, 'The signer did not answer. Check the address and that the signer app is online.'); }
-    catch (e) { try { await signer.close(); } catch {} throw e; }
+    catch (e) { try { await signer.close(); } catch {} throw e instanceof Error ? e : new Error(String(e)); }
     return this._adopt(signer, sk, signer.bp || bp);
   }
 

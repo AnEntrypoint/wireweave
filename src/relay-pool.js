@@ -38,8 +38,9 @@ const PUBLISH_TRACK_MAX = 300;
 const AUTH_RETRY_MS = 2000;
 const AUTH_RETRY_MAX = 8;
 const ACCEPTED_REASONS = /^(duplicate|exists)/i;
+const SUB_LIMIT_REASON = /subscription limit|too many (concurrent )?(subscriptions|reqs)/i;
 const AUTH_REASONS = /^auth-required|^restricted:.*auth/i;
-const subPriority = (subId) => (/^(chat-|dm-)/.test(subId) ? 0 : /^profile/.test(subId) ? 3 : 1);
+const subPriority = (subId) => (/^(chat-|dm-|[a-z]+-collect-)/.test(subId) ? 0 : /^profile/.test(subId) ? 3 : 1);
 const jitter = (ms) => Math.round(ms * (0.75 + Math.random() * 0.5));
 
 const EWMA_ALPHA = 0.3;
@@ -510,6 +511,10 @@ export class RelayPool extends EventTarget {
     if (code === 'auth-required') {
       relay.authRequired.add(subId);
       this._maybeAuth(url);
+    } else if (code === 'rate-limited' && SUB_LIMIT_REASON.test(reason)) {
+      relay.maxReqs = Math.max(MIN_MAX_REQS, relay.subIds.size);
+      if (!relay.queue.includes(subId)) relay.queue.push(subId);
+      relay.queue.sort((a, b) => subPriority(a) - subPriority(b));
     } else if (code === 'rate-limited') {
       relay.rateLimitLevel += 1;
       relay.rateLimitedUntil = Date.now() + Math.min(RATE_LIMIT_BASE_MS * 2 ** (relay.rateLimitLevel - 1), RATE_LIMIT_MAX_MS);
@@ -608,7 +613,7 @@ export class RelayPool extends EventTarget {
     rec.state = next;
     if (next !== 'pending' && rec.timer) { clearTimeout(rec.timer); rec.timer = null; }
     this._emitPublish(rec);
-    this._settleAck(rec.id, next === 'sent');
+    if (next !== 'pending') this._settleAck(rec.id, next === 'sent');
   }
 
   _emitPublish(rec) {

@@ -83,9 +83,20 @@ export const createWireweave = ({
   const remote = nip46 ? createRemoteSigner({ auth, nostrTools, nip46, storage }) : null;
   const account = createAccount({ relayPool: pool, auth, presence, mutes, chat, nostrTools, storage, prefsIO });
 
+  let previousServerId = null;
   const servers = createServers({
     relayPool: pool, auth, storage,
     onSwitch: async (serverId) => {
+      const left = previousServerId;
+      previousServerId = serverId;
+      if (left && left !== serverId) {
+        roles.unsubscribe(left);
+        settings.unsubscribe(left);
+        bans.unsubscribe(left);
+        pages.unsubscribe(left);
+        selfRoles.unsubscribe(left);
+        account.unwatchServerNicks(left);
+      }
       currentChannelId = null;
       unread.setActive(null);
       chat.loadHistory(null);

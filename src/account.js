@@ -468,6 +468,13 @@ export class Account extends EventTarget {
     });
   }
 
+  unwatchServerNicks(serverId) {
+    const subId = this.nickSubs.get(serverId);
+    if (!subId) return;
+    this.pool.unsubscribe(subId);
+    this.nickSubs.delete(serverId);
+  }
+
   accountNameOf(pubkey) {
     const p = pubkey === this.auth.pubkey ? this.pub : this.chat && this.chat.profiles.get(pubkey);
     return p && p.name ? String(p.name) : '';
