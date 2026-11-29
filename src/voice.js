@@ -904,7 +904,7 @@ export class VoiceSession extends EventTarget {
     this._ensureDataChannel(peer, peerPubkey, isOfferer);
     if (isOfferer) {
       fsmActor.send({ type: 'offer' });
-      pc.createOffer().then(o => { o.sdp = this._mungeDtx(o.sdp); return pc.setLocalDescription(o).then(() => { this._dbg('offer', { peer: peerPubkey.slice(0, 6), n: 0 }); this._publishSignal(peerPubkey, 'offer', o); this._armOfferRetry(peer, peerPubkey, o, 1); this._armGatherWatch(peer, peerPubkey); }); }).catch(() => {});
+      pc.createOffer().then(o => { o.sdp = this._mungeDtx(o.sdp); return pc.setLocalDescription(o).then(() => { this._dbg('offer', { peer: peerPubkey.slice(0, 6), n: 0 }); this._publishSignal(peerPubkey, 'offer', o); this._armOfferRetry(peer, peerPubkey, o, 1); this._armGatherWatch(peer, peerPubkey); }); }).catch((e) => this._dbg('offer-fail', { peer: peerPubkey.slice(0, 6), err: String(e && e.message).slice(0, 80) }));
     }
   }
 
@@ -1047,10 +1047,10 @@ export class VoiceSession extends EventTarget {
     if (data.type === 'offer') {
       const polite = this.auth.pubkey < from; const collision = pc.signalingState !== 'stable';
       if (collision && !polite) { this._dbg('signal-drop', { peer: from.slice(0, 6), type: 'offer', why: 'collision-impolite' }); return; }
-      if (collision && polite) { pc.setLocalDescription({ type: 'rollback' }).then(doAnswer).catch(() => {}); return; }
+      if (collision && polite) { pc.setLocalDescription({ type: 'rollback' }).then(doAnswer).catch((e) => this._dbg('rollback-fail', { peer: from.slice(0, 6), err: String(e && e.message).slice(0, 80) })); return; }
       doAnswer().catch((e) => this._dbg('answer-fail', { peer: from.slice(0, 6), err: String(e && e.message).slice(0, 80) }));
     } else if (data.type === 'answer' && pc.signalingState === 'have-local-offer') {
-      pc.setRemoteDescription(new RTCSessionDescription(data.data)).then(() => { peer.remoteDescSet = true; drainBuf(); }).catch(() => {});
+      pc.setRemoteDescription(new RTCSessionDescription(data.data)).then(() => { peer.remoteDescSet = true; drainBuf(); }).catch((e) => this._dbg('answer-apply-fail', { peer: from.slice(0, 6), err: String(e && e.message).slice(0, 80) }));
     } else if (data.type === 'relay') {
       this._noteRelay(peer, from, data.data.streamId, data.data.src);
     } else if (data.type === 'ice') {
@@ -1148,7 +1148,7 @@ export class VoiceSession extends EventTarget {
   _renegotiate(peerPubkey, peer) {
     const pc = peer.pc; if (!pc) return;
     if (pc.signalingState !== 'stable') { peer._renegotiate = true; return; }
-    pc.createOffer().then((o) => { o.sdp = this._mungeDtx(o.sdp); return pc.setLocalDescription(o).then(() => this._publishSignal(peerPubkey, 'offer', o)); }).catch(() => {});
+    pc.createOffer().then((o) => { o.sdp = this._mungeDtx(o.sdp); return pc.setLocalDescription(o).then(() => this._publishSignal(peerPubkey, 'offer', o)); }).catch((e) => this._dbg('renegotiate-fail', { peer: peerPubkey.slice(0, 6), err: String(e && e.message).slice(0, 80) }));
   }
 
   _sfuRelayAll() {

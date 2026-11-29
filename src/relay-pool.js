@@ -358,7 +358,7 @@ export class RelayPool extends EventTarget {
         relay.latencyMs = Date.now() - relay._reqSentAt;
         relay._reqSentAt = null;
       }
-      try { this._handle(url, typeof e.data === 'string' ? e.data : e.data.toString()); } catch {}
+      try { this._handle(url, typeof e.data === 'string' ? e.data : e.data.toString()); } catch (err) { this._emit('relay-message-error', { url, message: String((err && err.message) || err).slice(0, 120) }); }
     };
     ws.onerror = () => { clearTimeout(connectTimer); relay.status = 'error'; this._emit('relay-status', { url, status: 'error' }); };
     ws.onclose = () => {
