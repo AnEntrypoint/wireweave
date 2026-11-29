@@ -601,7 +601,9 @@ export class Account extends EventTarget {
     if (!pk || !this.storage) return;
     const list = this._identityList().filter((x) => x.pk !== pk);
     const name = this.pub.name || '';
-    if (this.auth.privkey) {
+    if (this.auth.hasPassphrase()) {
+      list.unshift({ kind: 'key', pk, enc: this.auth.encryptedKey(), name, at: Date.now() });
+    } else if (this.auth.privkey) {
       list.unshift({ kind: 'key', pk, sk: Array.from(this.auth.privkey).map((b) => b.toString(16).padStart(2, '0')).join(''), name, at: Date.now() });
     } else {
       const blob = this.storage.getItem(BUNKER_KEY);
@@ -617,13 +619,16 @@ export class Account extends EventTarget {
     const entry = this._identityList().find((x) => x.pk === pk);
     if (!entry) fail('That identity is not stored in this browser');
     this.rememberCurrent();
-    if (entry.kind === 'key') {
+    if (entry.kind === 'key' && entry.enc) {
+      this.storage.removeItem(BUNKER_KEY);
+      this.auth._persistEncrypted(entry.enc, pk);
+    } else if (entry.kind === 'key') {
       if (!/^[0-9a-f]{64}$/.test(entry.sk || '')) fail('That stored key is damaged');
       this.storage.removeItem(BUNKER_KEY);
       const sk = new Uint8Array(32); for (let i = 0; i < 32; i++) sk[i] = parseInt(entry.sk.slice(i * 2, i * 2 + 2), 16);
       this.auth._persist(sk, pk);
     } else {
-      this.storage.removeItem('zn_sk'); this.storage.removeItem('zn_pk');
+      this.storage.removeItem('zn_sk'); this.storage.removeItem('zn_sk_enc'); this.storage.removeItem('zn_pk');
       this.storage.setItem(BUNKER_KEY, entry.blob);
     }
     this._saveIdentityList(this._identityList().filter((x) => x.pk !== pk));

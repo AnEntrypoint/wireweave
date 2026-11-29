@@ -37,6 +37,7 @@ export const createWireweave = ({
   relays = ['wss://relay.damus.io', 'wss://relay.primal.net', 'wss://nos.lol', 'wss://relay.snort.social', 'wss://relay.nostr.band', 'wss://nostr.wine', 'wss://offchain.pub'],
   prefsIO = null,
   nip46 = null,
+  nip49 = null,
   mediaDevices = (typeof navigator !== 'undefined' ? navigator.mediaDevices : null),
   WebSocketImpl = (typeof WebSocket !== 'undefined' ? WebSocket : null)
 } = {}) => {
@@ -46,7 +47,7 @@ export const createWireweave = ({
 
   const fsm = createFSM(xstate);
   const pool = createRelayPool({ relays, verifyEvent: nostrTools.verifyEvent, WebSocketImpl });
-  const auth = createAuth({ nostrTools, storage, extension });
+  const auth = createAuth({ nostrTools, storage, extension, nip49 });
   pool.setAuthSigner((template) => auth.sign(template));
   const message = createMessageBus();
   const roles = createRoles({ relayPool: pool, auth });
