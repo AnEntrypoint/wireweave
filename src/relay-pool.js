@@ -3,14 +3,25 @@ import * as debug from './debug.js';
 
 const DEFAULT_RELAYS = [
   'wss://relay.primal.net',
-  'wss://nos.lol',
-  'wss://offchain.pub',
-  'wss://nostr-pub.wellorder.net',
   'wss://relay.snort.social',
-  'wss://relay.damus.io'
+  'wss://relay.nostr.net',
+  'wss://nostr.sathoarder.com'
 ];
 
+const LEGACY_DEFAULT_LISTS = [
+  ['wss://relay.damus.io', 'wss://relay.primal.net', 'wss://nos.lol', 'wss://relay.snort.social'],
+  ['wss://relay.primal.net', 'wss://nos.lol', 'wss://offchain.pub', 'wss://nostr-pub.wellorder.net', 'wss://relay.snort.social', 'wss://relay.damus.io'],
+  ['wss://relay.damus.io', 'wss://relay.primal.net', 'wss://nos.lol', 'wss://relay.snort.social', 'wss://relay.nostr.band', 'wss://nostr.wine', 'wss://offchain.pub']
+];
+
+export const isLegacyDefaultRelayList = (urls) => {
+  const have = [...new Set((urls || []).map(normalizeRelayUrl).filter(Boolean))].sort().join(',');
+  return LEGACY_DEFAULT_LISTS.some((list) => [...list].sort().join(',') === have);
+};
+
 const FALLBACK_RELAYS = [
+  'wss://offchain.pub',
+  'wss://nostr-pub.wellorder.net',
   'wss://relay.nostr.band',
   'wss://nostr.wine',
   'wss://relay.current.fyi',

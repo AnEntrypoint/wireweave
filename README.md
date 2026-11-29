@@ -176,7 +176,7 @@ import WebSocket from 'ws';
 import { RelayPool, NostrAuth } from 'wireweave';
 import * as NostrTools from 'nostr-tools';
 
-const pool = new RelayPool({ relays: ['wss://relay.damus.io'], verifyEvent: NostrTools.verifyEvent, WebSocketImpl: WebSocket });
+const pool = new RelayPool({ relays: ['wss://relay.primal.net'], verifyEvent: NostrTools.verifyEvent, WebSocketImpl: WebSocket });
 const auth = new NostrAuth({ nostrTools: NostrTools });
 ```
 

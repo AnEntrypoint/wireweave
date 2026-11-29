@@ -1,5 +1,5 @@
 import { dtag, replaceableTs } from './dtag.js';
-import { normalizeRelayUrl } from './relay-pool.js';
+import { normalizeRelayUrl, isLegacyDefaultRelayList } from './relay-pool.js';
 
 const HEX64 = /^[0-9a-f]{64}$/;
 const USERNAME_RE = /^[a-z0-9_.-]{2,24}$/;
@@ -83,7 +83,7 @@ export class Account extends EventTarget {
     try {
       const raw = this.storage.getItem(RELAYS_KEY);
       const list = raw ? JSON.parse(raw) : null;
-      if (Array.isArray(list) && list.length) this.pool.setRelays(list);
+      if (Array.isArray(list) && list.length && !isLegacyDefaultRelayList(list)) this.pool.setRelays(list);
     } catch {}
   }
 
@@ -118,7 +118,7 @@ export class Account extends EventTarget {
       if (event.created_at < this.relayListAt) return;
       this.relayListAt = event.created_at;
       const urls = (event.tags || []).filter((t) => t[0] === 'r').map((t) => normalizeRelayUrl(t[1])).filter(Boolean);
-      if (urls.length) { try { this.pool.setRelays(urls); this._storeRelays(); } catch {} }
+      if (urls.length && !isLegacyDefaultRelayList(urls)) { try { this.pool.setRelays(urls); this._storeRelays(); } catch {} }
       this._emit('updated');
     } else if (event.kind === 30078) {
       if (event.created_at < this.privAt) return;

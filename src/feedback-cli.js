@@ -16,7 +16,7 @@ try {
   if (!serverId) throw new Error('WIREWEAVE_FEEDBACK_SERVER required');
   const relays = process.env.WIREWEAVE_FEEDBACK_RELAYS
     ? JSON.parse(process.env.WIREWEAVE_FEEDBACK_RELAYS)
-    : ['wss://relay.damus.io', 'wss://nos.lol', 'wss://relay.primal.net'];
+    : ['wss://relay.primal.net', 'wss://relay.snort.social', 'wss://relay.nostr.net'];
   if (!Array.isArray(relays) || !relays.length || relays.some(url => typeof url !== 'string' || !/^wss?:\/\//.test(url))) throw new Error('Relay configuration must be a nonempty JSON array of WebSocket URLs');
   const chunks = [];
   let inputBytes = 0;

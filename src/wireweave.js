@@ -34,7 +34,7 @@ export const createWireweave = ({
   xstate,
   storage = (typeof localStorage !== 'undefined' ? localStorage : null),
   extension = (typeof window !== 'undefined' ? window.nostr : null),
-  relays = ['wss://relay.damus.io', 'wss://relay.primal.net', 'wss://nos.lol', 'wss://relay.snort.social', 'wss://relay.nostr.band', 'wss://nostr.wine', 'wss://offchain.pub'],
+  relays = ['wss://relay.primal.net', 'wss://relay.snort.social', 'wss://relay.nostr.net', 'wss://nostr.sathoarder.com'],
   prefsIO = null,
   nip46 = null,
   nip49 = null,

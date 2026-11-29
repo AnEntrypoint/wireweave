@@ -23,9 +23,9 @@ createWireweave call site. An upfront guard in `src/wireweave.js` now throws
 
 ## Live checks must use multiple relays, not a single hardcoded one
 
-Live checks use a `RELAYS` array (damus + nos.lol + primal + nostr.band) so
+Live checks use a `RELAYS` array (primal + snort.social + nostr.net + sathoarder, the defaults; damus.io is down and nos.lol blocks some hosts) so
 `RelayPool`'s multi-relay fallback masks the inevitable flake of any one public
-relay. Do not collapse this back to a single `wss://relay.damus.io` — the
+relay. Do not collapse this back to a single relay — the
 auth/data/dm/round-trip phases will go red intermittently.
 
 ## ws close on CONNECTING socket emits post-close error
