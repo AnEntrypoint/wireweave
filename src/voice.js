@@ -1,6 +1,9 @@
 import { replaceableTs } from './dtag.js';
 import { createStreamTap } from './vad/stream-tap.js';
 import { deriveRoomId } from './voice-room-id.js';
+import { SPEAKER_ACTIVE_RMS, frameRms, isActive, stepSpeaking, meterLevel } from './voice-activity.js';
+import { DC_CHUNK_MAX, encodeJson, encodeBytes, decodeFrame, beginSegment, addSegmentPart, finishSegment } from './voice-segment-frames.js';
+import { PEER_STALE_MS, PRESENCE_LAPSE_MS, HUB_CONTRADICT_MS, HUB_UNCONNECTED_MS, buildLiveSet, ownClaim, pickHub, hubContradicted, reelectDelayMs, holdsDisconnectedHub } from './hub-election.js';
 import { STABLE_HUB_BAN_MS, STABLE_HUB_HOLD_MS, STALL_GAP_MS, STALL_GRACE_MS, linkOf, noteHeartbeat, noteTransport, transportBytes, silenceMs, thresholdMs, linkAlive } from './hub-liveness.js';
 
 
@@ -16,13 +19,9 @@ export const getIceServers = () => ICE_SERVERS.slice();
 const hasTurnServer = () => ICE_SERVERS.some(s => (Array.isArray(s.urls) ? s.urls : [s.urls]).some(u => typeof u === 'string' && (u.startsWith('turn:') || u.startsWith('turns:'))));
 
 const PRESENCE_LIVE_MS = 30000;
-const PEER_STALE_MS = 15000;
-const PRESENCE_LAPSE_MS = 10000;
 const HUB_DISCONNECT_MS = 3000;
 const SPEAKING_PRESENCE_MS = 1500;
 const HUB_ROUTE_TIMEOUT_MS = 10000;
-const HUB_CONTRADICT_MS = 3000;
-const HUB_UNCONNECTED_MS = 4000;
 const HUB_PING_MS = 1000;
 const HUB_WATCH_MS = 500;
 const OFFER_RETRY_MS = 2500;
@@ -38,15 +37,10 @@ const CONNECT_TIMEOUT = 8000;
 const OUTBOUND_START_WAIT_MS = 120;
 const OUTBOUND_POST_ROLL_MS = 500;
 
-const SPEAKER_ACTIVE_RMS = 0.045;
-const SPEAKER_HOLD_MS = 350;
 const SPEAKER_POLL_MS = 80;
-const LEVEL_METER_CEILING = 0.35;
 const QUEUE_MAX_SEGMENT_MS = 30000;
 const QUEUE_MIME_PREFS = ['audio/webm;codecs=opus', 'audio/webm', 'audio/ogg;codecs=opus', 'audio/ogg'];
 const DC_LABEL = 'wireweave-queue';
-const DC_CHUNK_MAX = 14000;
-const DC_HEADER = 'WW1';
 
 const OPUS_BITRATE_LADDER = {
   low: 16000,
@@ -371,17 +365,10 @@ export class VoiceSession extends EventTarget {
     const now = Date.now();
     for (const [key, a] of this._activeAnalyzers) {
       a.an.getByteTimeDomainData(buf);
-      let sum = 0; for (let i = 0; i < buf.length; i++) { const v = (buf[i] - 128) / 128; sum += v * v; }
-      const rms = Math.sqrt(sum / buf.length);
-      const active = (key === 'local' && this.clipVad?.isReady) ? this.clipVad.voiceActive : rms > this.micSensitivity;
-      if (active) a.lastActive = now;
-      const stillSpeaking = active || (now - a.lastActive) < SPEAKER_HOLD_MS;
-      if (stillSpeaking !== a.speaking) { a.speaking = stillSpeaking; this._setSpeaking(key, stillSpeaking); }
-      if (key === 'local') {
-
-        const level = Math.max(0, Math.min(1, rms / LEVEL_METER_CEILING));
-        this._emit('local-level', { level, rms });
-      }
+      const rms = frameRms(buf);
+      const step = stepSpeaking(a, isActive({ key, rms, micSensitivity: this.micSensitivity, clipVad: this.clipVad }), now);
+      if (step.changed) this._setSpeaking(key, step.speaking);
+      if (key === 'local') this._emit('local-level', { level: meterLevel(rms), rms });
     }
     this._maybeAutoTransmit();
   }
@@ -538,14 +525,11 @@ export class VoiceSession extends EventTarget {
 
   _dcSendJSON(peer, obj) {
     if (!peer.dc || peer.dc.readyState !== 'open') return false;
-    try { peer.dc.send(DC_HEADER + 'J' + JSON.stringify(obj)); return true; } catch { return false; }
+    try { peer.dc.send(encodeJson(obj)); return true; } catch { return false; }
   }
   _dcSendBytes(peer, segId, idx, total, bytes) {
     if (!peer.dc || peer.dc.readyState !== 'open') return false;
-    const head = new TextEncoder().encode(DC_HEADER + 'B' + segId + ':' + idx + '/' + total + ':');
-    const buf = new Uint8Array(head.length + bytes.length);
-    buf.set(head, 0); buf.set(bytes, head.length);
-    try { peer.dc.send(buf.buffer); return true; } catch { return false; }
+    try { peer.dc.send(encodeBytes(segId, idx, total, bytes)); return true; } catch { return false; }
   }
 
   async _broadcastSegment(seg, exceptPk = null) {
@@ -563,11 +547,10 @@ export class VoiceSession extends EventTarget {
   }
 
   _dcOnMessage(data, peer, peerPubkey) {
-    if (typeof data === 'string') {
-      if (!data.startsWith(DC_HEADER)) return;
-      const tag = data[3]; const body = data.slice(4);
-      if (tag !== 'J') return;
-      let obj; try { obj = JSON.parse(body); } catch { return; }
+    const frame = decodeFrame(data);
+    if (!frame) return;
+    if (frame.kind === 'json') {
+      const obj = frame.obj;
       if (obj.type === 'hb') {
         noteHeartbeat(linkOf(peer), Date.now(), Date.now() >= (this.sfu.calmAt || 0));
         if (obj.relays) for (const [streamId, src] of Object.entries(obj.relays)) if (!peer.relayMap?.has(streamId)) this._noteRelay(peer, peerPubkey, streamId, src);
@@ -582,14 +565,11 @@ export class VoiceSession extends EventTarget {
         }
       }
       else if (obj.type === 'seg-meta') {
-        peer._dcInbox.set(obj.segId, { meta: obj, parts: new Array(obj.total), received: 0 });
+        beginSegment(peer._dcInbox, obj);
       } else if (obj.type === 'seg-end') {
-        const inbox = peer._dcInbox.get(obj.segId); if (!inbox) return;
-        peer._dcInbox.delete(obj.segId);
-        if (inbox.received < inbox.meta.total) return;
-        const total = inbox.parts.reduce((n, p) => n + (p?.length || 0), 0);
-        const buf = new Uint8Array(total); let off = 0;
-        for (const p of inbox.parts) { buf.set(p, off); off += p.length; }
+        const done = finishSegment(peer._dcInbox, obj.segId); if (!done) return;
+        const inbox = done;
+        const buf = done.bytes;
         const segment = { id: inbox.meta.segId, from: inbox.meta.from || peerPubkey, name: inbox.meta.name, mime: inbox.meta.mime, ts: inbox.meta.ts, dur: inbox.meta.dur, seq: inbox.meta.seq, muteMs: inbox.meta.muteMs ?? null, unmuteMs: inbox.meta.unmuteMs ?? null, bytes: buf };
         this._emit('segment-received', { kind: 'inbound', from: segment.from, segment });
         if (this.sfu.hub === this.auth.pubkey && segment.from === peerPubkey) this._broadcastSegment(segment, peerPubkey);
@@ -597,22 +577,7 @@ export class VoiceSession extends EventTarget {
       return;
     }
 
-    const view = new Uint8Array(data instanceof ArrayBuffer ? data : data.buffer);
-    if (view.length < 6) return;
-    if (view[0] !== 0x57 || view[1] !== 0x57 || view[2] !== 0x31) return;
-    if (view[3] !== 0x42) return;
-    let h = 4; let colons = 0; let metaEnd = -1;
-    for (; h < view.length && h < 80; h++) {
-      if (view[h] === 0x3A) { colons++; if (colons === 2) { metaEnd = h; break; } }
-    }
-    if (metaEnd < 0) return;
-    const headerStr = new TextDecoder().decode(view.subarray(4, metaEnd));
-
-    const [segId, rest] = headerStr.split(':');
-    const [idxStr, totalStr] = rest.split('/');
-    const idx = +idxStr, total = +totalStr;
-    const inbox = peer._dcInbox.get(segId); if (!inbox) return;
-    if (!inbox.parts[idx]) { inbox.parts[idx] = view.subarray(metaEnd + 1); inbox.received++; }
+    addSegmentPart(peer._dcInbox, frame.segId, frame.idx, frame.payload);
   }
 
   toggleDeafen() {
@@ -1321,17 +1286,7 @@ export class VoiceSession extends EventTarget {
   }
 
   _sfuLiveSet() {
-    const now = Date.now();
-    const live = new Map();
-    live.set(this.auth.pubkey, { claim: this._sfuOwnClaim(), cls: this.sfu.myClass || 0, stable: this.stableRelay, ts: Infinity, joinTs: this._joinTs || 0 });
-    for (const [pk, seen] of this.sfu.seen) {
-      const held = pk === this.sfu.hub && seen.stable && now - seen.at <= STABLE_HUB_HOLD_MS;
-      if (now - seen.at > PEER_STALE_MS && !held && !(pk === this.sfu.hub && linkAlive(this.peers.get(pk), now))) continue;
-      const suspectedAt = this.sfu.suspect.get(pk);
-      if (suspectedAt && seen.at <= suspectedAt) continue;
-      live.set(pk, { claim: seen.claim, cls: seen.cls, stable: !!seen.stable, ts: seen.ts, joinTs: seen.joinTs, lapsed: now - seen.at > PRESENCE_LAPSE_MS && !held && !(pk === this.sfu.hub && linkAlive(this.peers.get(pk), now)) });
-    }
-    return live;
+    return buildLiveSet({ now: Date.now(), selfPk: this.auth.pubkey, selfClaim: this._sfuOwnClaim(), selfClass: this.sfu.myClass, selfStable: this.stableRelay, selfJoinTs: this._joinTs, seen: this.sfu.seen, hub: this.sfu.hub, suspect: this.sfu.suspect, peerOf: (pk) => this.peers.get(pk) });
   }
 
   _sfuReborn(pk) {
@@ -1352,35 +1307,19 @@ export class VoiceSession extends EventTarget {
 
   _sfuOwnClaim() {
     const hub = this.sfu.hub;
-    if (!hub) return null;
-    if (hub === this.auth.pubkey || this.peers.get(hub)?.pc?.connectionState === 'connected') this._hubConfirmed = true;
-    return this._hubConfirmed ? hub : null;
+    const { claim, confirmed } = ownClaim({ hub, selfPk: this.auth.pubkey, hubConnected: !!hub && this.peers.get(hub)?.pc?.connectionState === 'connected', confirmed: this._hubConfirmed });
+    if (hub) this._hubConfirmed = confirmed;
+    return claim;
   }
 
   _sfuPick(live) {
-    const tally = new Map();
-    for (const [, v] of live) if (v.claim && live.has(v.claim) && v.ts >= live.get(v.claim).joinTs) tally.set(v.claim, (tally.get(v.claim) || 0) + 1);
-    const now = Date.now();
-    const stable = [...live].filter(([pk, v]) => v.stable && !v.lapsed && !(this.sfu.stableBan?.get(pk) > now)).map(([pk]) => pk);
-    const pool = stable.length ? stable : tally.size ? [...tally.keys()] : [...live.keys()];
-    pool.sort((a, b) => ((tally.get(b) || 0) - (tally.get(a) || 0)) || (Number(!!live.get(a).lapsed) - Number(!!live.get(b).lapsed)) || (live.get(b).cls - live.get(a).cls) || (a > b ? -1 : 1));
-    return pool[0];
+    return pickHub({ live, stableBan: this.sfu.stableBan, now: Date.now() });
   }
 
   _sfuHubContradicted(live) {
     const hub = this.sfu.hub;
-    if (!hub || hub === this.auth.pubkey || this.peers.get(hub)?.pc?.connectionState === 'connected') return false;
-    const hubPeer = this.peers.get(hub);
-    const hubLink = hubPeer && linkOf(hubPeer);
-    if (hubLink && (hubLink.hbAt || hubLink.netAt) && this.sfu.seen.get(hub)?.stable && silenceMs(hubLink, Date.now()) <= STABLE_HUB_HOLD_MS) return false;
-    const elected = Date.now() - (this.sfu.hubAt || 0);
-    if (elected < HUB_CONTRADICT_MS) return false;
-    if (this._hubConfirmed && elected >= (this.sfu.seen.get(hub)?.stable ? STABLE_HUB_HOLD_MS : HUB_UNCONNECTED_MS)) return true;
-    for (const [pk, v] of live) {
-      if (pk === hub || pk === this.auth.pubkey || !v.claim || v.claim === hub || !live.has(v.claim)) continue;
-      if ((this.sfu.seen.get(pk)?.at || 0) > this.sfu.hubAt) return true;
-    }
-    return false;
+    const hubPeer = hub && this.peers.get(hub);
+    return hubContradicted({ live, hub, selfPk: this.auth.pubkey, hubConnected: hubPeer?.pc?.connectionState === 'connected', hubLink: hubPeer ? linkOf(hubPeer) : null, hubStable: this.sfu.seen.get(hub)?.stable, hubAt: this.sfu.hubAt, confirmed: this._hubConfirmed, now: Date.now(), seenAt: (pk) => this.sfu.seen.get(pk)?.at });
   }
 
   _sfuElect() {
@@ -1392,7 +1331,7 @@ export class VoiceSession extends EventTarget {
     const previous = this.sfu.hub;
     this.sfu.hub = winner;
     this.sfu.hubAt = Date.now();
-    setTimeout(() => { if (this.sfu.hub === winner) this._sfuMaybeElect(); }, (live.get(winner)?.stable ? STABLE_HUB_HOLD_MS : HUB_UNCONNECTED_MS) + 100);
+    setTimeout(() => { if (this.sfu.hub === winner) this._sfuMaybeElect(); }, reelectDelayMs(live.get(winner)?.stable));
     this.sfu.routeFor = null;
     try { this.sfu.actor?.send({ type: 'elect' }); } catch {}
     this.sfu.actor?.send({ type: 'elected' });
@@ -1430,7 +1369,7 @@ export class VoiceSession extends EventTarget {
   _sfuHubDisconnectGrace(pk) {
     const peer = this.peers.get(pk);
     if (!peer || this.sfu.hub !== pk) return;
-    if (this.sfu.seen.get(pk)?.stable && peer.pc?.connectionState === 'disconnected' && silenceMs(linkOf(peer), Date.now()) <= STABLE_HUB_HOLD_MS) {
+    if (holdsDisconnectedHub({ stable: this.sfu.seen.get(pk)?.stable, connectionState: peer.pc?.connectionState, link: linkOf(peer), now: Date.now() })) {
       peer.hubTimer = setTimeout(() => { peer.hubTimer = null; this._sfuHubDisconnectGrace(pk); }, HUB_WATCH_MS);
       return;
     }
