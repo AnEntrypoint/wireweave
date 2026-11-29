@@ -93,10 +93,10 @@ export const createVoiceRooms = ({ relayPool, auth, now = () => Date.now() }) =>
       const ids = await Promise.all(names.map((name) => roomIdFor(serverId, name)));
       const current = watches.get(serverId);
       if (current && current.key === key) return;
-      if (current) for (const id of current.roomIds) rooms.delete(id);
+      if (current) for (const id of current.roomIds) if (!ids.includes(id)) rooms.delete(id);
       const subId = 'voice-rooms-' + String(serverId).slice(0, 40);
       watches.set(serverId, { serverId, key, roomIds: ids, subId });
-      ids.forEach((id, i) => rooms.set(id, stateOf({ serverId, channelName: names[i], roomId: id })));
+      ids.forEach((id, i) => { const kept = rooms.get(id); if (kept) kept.channelName = names[i]; else rooms.set(id, stateOf({ serverId, channelName: names[i], roomId: id })); });
       if (!ids.length) { relayPool.unsubscribe(subId); watches.delete(serverId); stopSweeperIfIdle(); return; }
       const d = ids.flatMap((id) => [PRESENCE_PREFIX + id, dtag('sound', id), dtag('radio', id)]);
       relayPool.subscribe(subId, [{ kinds: [VOICE_ROOMS_KIND], '#d': d, limit: 200 }], onEvent);
