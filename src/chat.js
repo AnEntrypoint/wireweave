@@ -35,6 +35,7 @@ const minePow = (getEventHash, template, difficulty, maxIterations = 2_000_000) 
 const PROFILE_MISS_TTL_MS = 10 * 60 * 1000;
 const PROFILE_BATCH_MS = 150;
 const PROFILE_BATCH_MAX = 40;
+const PROFILE_EOSE_WAIT_MS = 4000;
 
 export class Chat extends EventTarget {
   constructor({ relayPool, auth, getChannelContext = () => ({ channelId: null, serverId: '' }), isAdmin = () => false, isRoleOf = () => 'member', bans = null, mutes = null, getEventHash = null, powDifficulty = 0, getNick = null, isServerDeleted = () => false }) {
@@ -320,6 +321,20 @@ export class Chat extends EventTarget {
     if (this._profileQueue.size) this._profileTimer = setTimeout(() => { this._profileTimer = null; this._flushProfiles(); }, PROFILE_BATCH_MS);
     if (!batch.length) return;
     const subId = 'profiles-' + batch[0].slice(0, 8) + '-' + batch.length + '-' + Date.now().toString(36);
+    const eoseFrom = new Set();
+    const openCount = () => [...(this.pool.relays?.values() || [])].filter((r) => r.ws?.readyState === 1).length;
+    const openRelays = () => Math.max(1, openCount());
+    let finished = false;
+    const finish = () => {
+      if (finished) return;
+      finished = true;
+      clearTimeout(finishTimer);
+      this.pool.unsubscribe(subId);
+      batch.forEach((pk) => {
+        this.fetching.delete(pk);
+        if (!this.profiles.has(pk) && openCount() > 0) (this._profileMiss ||= new Map()).set(pk, Date.now());
+      });
+    };
     this.pool.subscribe(subId,
       [{ kinds: [0], authors: batch }],
       (event) => {
@@ -328,13 +343,11 @@ export class Chat extends EventTarget {
         (this._profileEvents ||= new Map()).set(event.pubkey, event.created_at);
         try { this.profiles.set(event.pubkey, JSON.parse(event.content)); this._applyBridgeIdentity(event.pubkey); this._emit('profile', { pubkey: event.pubkey, profile: this.profiles.get(event.pubkey) }); } catch {}
       },
-      () => {
-        this.pool.unsubscribe(subId);
-        batch.forEach((pk) => {
-          this.fetching.delete(pk);
-          if (!this.profiles.has(pk)) (this._profileMiss ||= new Map()).set(pk, Date.now());
-        });
+      (url) => {
+        eoseFrom.add(url);
+        if (eoseFrom.size >= openRelays()) finish();
       });
+    const finishTimer = setTimeout(finish, PROFILE_EOSE_WAIT_MS);
   }
 
   updateProfile(pubkey, profile) { this.profiles.set(pubkey, profile); this._emit('profile', { pubkey, profile }); }
