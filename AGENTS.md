@@ -108,7 +108,7 @@ incomplete, buffered set — `Reassembler.sweep()` (run lazily on every
 sender never completes enough messages to trigger the staleMs path. Neither
 mechanism is optional — an unreliable channel without both would leak a
 buffer per dropped fragment forever. Verified via a real standalone script,
-`scratch-verify-mtu-framing.mjs` (a live scratch script, not kept in the repo — xstate isn't
+a live scratch script (not kept in the repo — xstate isn't
 installed in this environment so a full `DataSession` can't be instantiated
 here; the script drives the real `frame.js` primitives directly, the exact
 functions `sendUnreliable`/the unreliable `onmessage` handler call).
@@ -131,7 +131,7 @@ double-incrementing `failCount` and double-sending ICE-restart offers. It re-arm
 inside `_doIceRestart`'s offerer-retry branch (`peer.failCount <= 1 && isOfferer`) —
 the answerer branch closes the peer immediately via `_closePeer` (which clears every
 per-peer timer including `connectTimer`), so there is no live peer left to re-arm
-against. Verified live via `scratch-verify-connect-watchdog.mjs` (real `VoiceSession`
+against. Verified live via a scratch script (not kept in the repo; real `VoiceSession`
 + real xstate actor, controllable fake `RTCPeerConnection` driving the actual
 production `onconnectionstatechange`/`_doIceRestart`/`_closePeer` code).
 
