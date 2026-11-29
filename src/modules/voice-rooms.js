@@ -5,6 +5,7 @@ import { deriveRoomId } from '../voice-room-id.js';
 export const VOICE_ROOMS_KIND = 30078;
 export const OCCUPANT_FRESH_MS = 20000;
 export const SOUND_FRESH_MS = 6000;
+export const SPEAKING_FRESH_MS = 6000;
 export const SOUND_COOLDOWN_MS = 2500;
 const SWEEP_MS = 5000;
 const PRESENCE_PREFIX = 'zellous-voice:';
@@ -18,6 +19,9 @@ export const createVoiceRooms = ({ relayPool, auth, now = () => Date.now() }) =>
   const seen = new Set();
   let lastSoundAt = 0;
   let sweeper = null;
+  const counts = new Map();
+  const COUNT_SUB = 'voice-counts';
+  let countKey = '';
 
   const notify = (type, detail) => listeners.forEach((fn) => fn(type, detail));
   const roomOf = (roomId) => rooms.get(roomId) || null;
@@ -28,7 +32,7 @@ export const createVoiceRooms = ({ relayPool, auth, now = () => Date.now() }) =>
   const ingestPresence = (room, event, data) => {
     const prev = room.occupants.get(event.pubkey);
     if (prev && prev.created > event.created_at) return;
-    room.occupants.set(event.pubkey, { name: String(data.name || event.pubkey.slice(0, 8)), muted: !!data.muted, ts: Number(data.ts) || event.created_at * 1000, created: event.created_at, left: data.action === 'leave' });
+    room.occupants.set(event.pubkey, { name: String(data.name || event.pubkey.slice(0, 8)), muted: !!data.muted, speaking: data.speaking === true, ts: Number(data.ts) || event.created_at * 1000, created: event.created_at, left: data.action === 'leave' });
     notify('occupants', { serverId: room.serverId, channelName: room.channelName });
   };
 
@@ -114,7 +118,7 @@ export const createVoiceRooms = ({ relayPool, auth, now = () => Date.now() }) =>
     occupants(serverId, channelName) {
       const room = findRoom(serverId, channelName);
       if (!room) return [];
-      return [...room.occupants].filter(([, o]) => fresh(o)).map(([pubkey, o]) => ({ pubkey, name: o.name, muted: o.muted, self: pubkey === auth.pubkey })).sort((a, b) => a.pubkey < b.pubkey ? -1 : 1);
+      return [...room.occupants].filter(([, o]) => fresh(o)).map(([pubkey, o]) => ({ pubkey, name: o.name, muted: o.muted, speaking: !!o.speaking && !o.muted && now() - o.ts < SPEAKING_FRESH_MS, self: pubkey === auth.pubkey })).sort((a, b) => a.pubkey < b.pubkey ? -1 : 1);
     },
     radioOn(serverId, channelName) {
       const room = findRoom(serverId, channelName);
@@ -129,6 +133,34 @@ export const createVoiceRooms = ({ relayPool, auth, now = () => Date.now() }) =>
     },
     async setRadio(serverId, channelName, on) {
       await publish(dtag('radio', await roomIdFor(serverId, channelName)), { on: !!on });
+    },
+    async watchCounts(serverIds) {
+      const ids = [...new Set(serverIds)].sort();
+      const key = ids.join('\n');
+      if (key === countKey) return;
+      countKey = key;
+      for (const sid of [...counts.keys()]) if (!ids.includes(sid)) counts.delete(sid);
+      if (!ids.length) { relayPool.unsubscribe(COUNT_SUB); return; }
+      relayPool.subscribe(COUNT_SUB, [{ kinds: [VOICE_ROOMS_KIND], '#s': ids, limit: 500 }], (event) => {
+        const d = ((event.tags || []).find((t) => t[0] === 'd') || [])[1] || '';
+        const sid = ((event.tags || []).find((t) => t[0] === 's') || [])[1];
+        if (!d.startsWith(PRESENCE_PREFIX) || !sid || !ids.includes(sid)) return;
+        let data; try { data = JSON.parse(event.content); } catch { return; }
+        if (!data || typeof data !== 'object') return;
+        const room = counts.get(sid) || counts.set(sid, new Map()).get(sid);
+        const key2 = event.pubkey + ':' + d;
+        const prev = room.get(key2);
+        if (prev && prev.created > event.created_at) return;
+        room.set(key2, { pubkey: event.pubkey, created: event.created_at, ts: Number(data.ts) || event.created_at * 1000, left: data.action === 'leave' });
+        notify('counts', { serverId: sid });
+      });
+    },
+    voiceCount(serverId) {
+      const room = counts.get(serverId);
+      if (!room) return 0;
+      const live = new Set();
+      for (const o of room.values()) if (!o.left && now() - o.ts < OCCUPANT_FRESH_MS) live.add(o.pubkey);
+      return live.size;
     },
     onChange(fn) { listeners.add(fn); return () => listeners.delete(fn); }
   };

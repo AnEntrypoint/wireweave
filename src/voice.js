@@ -19,6 +19,7 @@ const PRESENCE_LIVE_MS = 30000;
 const PEER_STALE_MS = 15000;
 const PRESENCE_LAPSE_MS = 10000;
 const HUB_DISCONNECT_MS = 3000;
+const SPEAKING_PRESENCE_MS = 1500;
 const HUB_ROUTE_TIMEOUT_MS = 10000;
 const HUB_CONTRADICT_MS = 3000;
 const HUB_UNCONNECTED_MS = 4000;
@@ -322,6 +323,7 @@ export class VoiceSession extends EventTarget {
 
     if (this._localListenTrack) this._localListenTrack.enabled = true;
     const local = this.participants.get('local'); if (local) local.isMuted = this.muted;
+    this._noteLocalSpeaking();
     if (this.muted) this._localActivityClear();
     this._emit('mic', { muted: this.muted });
     this._emit('participants', { list: this.getParticipants() });
@@ -405,6 +407,8 @@ export class VoiceSession extends EventTarget {
   _setSpeaking(key, val) {
     const isLocal = key === 'local';
     if (isLocal) {
+      this._localVad = !!val;
+      this._noteLocalSpeaking();
       const p = this.participants.get('local'); if (p && p.isSpeaking !== val) { p.isSpeaking = val; this._emit('participants', { list: this.getParticipants() }); this._emit('speaker', { key: 'local', isLocal: true, speaking: val }); }
     } else {
       const shortId = 'nostr-' + key.slice(0, 12);
@@ -647,8 +651,8 @@ export class VoiceSession extends EventTarget {
     const uplinkClass = this._sfuUplinkClass();
     const signed = await this.auth.sign({
       kind: 30078, created_at: replaceableTs(),
-      tags: [['d', 'zellous-voice:' + this.roomId], ['action', action], ['channel', this.channelName], ['server', this.serverId]],
-      content: JSON.stringify({ action, name: this.displayName, channel: this.channelName, muted: !!this.userMuted, ts: Date.now(), rttScores, capScores, reflexive, uplinkKbps, uplinkClass, hub: this._sfuOwnClaim(), ...(this.stableRelay ? { stableRelay: true } : {}), ...(this.bridge ? { bridge: true } : {}) })
+      tags: [['d', 'zellous-voice:' + this.roomId], ['action', action], ['channel', this.channelName], ['server', this.serverId], ['s', this.serverId]],
+      content: JSON.stringify({ action, name: this.displayName, channel: this.channelName, muted: !!this.userMuted, ts: Date.now(), rttScores, capScores, reflexive, uplinkKbps, uplinkClass, hub: this._sfuOwnClaim(), ...(this.stableRelay ? { stableRelay: true } : {}), ...(this.bridge ? { bridge: true } : {}), ...(this._localSpeaking ? { speaking: true } : {}) })
     });
     this.pool.publish(signed);
   }
@@ -673,6 +677,21 @@ export class VoiceSession extends EventTarget {
 
   _reflexiveAddrs() {
     return this._lastReflexive ? [this._lastReflexive] : [];
+  }
+
+  _noteLocalSpeaking() {
+    const next = !!this._localVad && !this.muted;
+    if (!!this._localSpeaking === next) return;
+    this._localSpeaking = next;
+    if (!this.roomId) return;
+    const wait = Math.max(0, SPEAKING_PRESENCE_MS - (Date.now() - (this._speakingPublishedAt || 0)));
+    clearTimeout(this._speakingTimer);
+    this._speakingTimer = setTimeout(() => {
+      this._speakingTimer = null;
+      if (!this.roomId) return;
+      this._speakingPublishedAt = Date.now();
+      this._publishPresence('heartbeat').catch(() => {});
+    }, wait);
   }
 
   _scheduleMutePresence() {
