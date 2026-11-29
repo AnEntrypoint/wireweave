@@ -78,7 +78,7 @@ export class VoiceSession extends EventTarget {
     this.localStream = null; this.cameraStream = null; this.screenSharing = false;
     this.heartbeat = null; this.joinTs = 0;
     this.muted = false; this.deafened = false;
-    this.sfu = { mode: 'mesh', hub: null, hubLostAt: null, rttMatrix: new Map(), electionTimer: null, statsInterval: null, actor: null, seen: new Map(), suspect: new Map(), pubkeyByShortId: new Map(), routeTimer: null, routeFor: null, myClass: undefined };
+    this.sfu = { mode: 'mesh', hub: null, hubLostAt: null, electionTimer: null, statsInterval: null, actor: null, seen: new Map(), suspect: new Map(), pubkeyByShortId: new Map(), routeTimer: null, routeFor: null, myClass: undefined };
     this.retrySchedule = {};
     this._epoch = 0;
 
@@ -644,7 +644,6 @@ export class VoiceSession extends EventTarget {
   async _publishPresence(action) {
     if (!this.auth.isLoggedIn() || !this.roomId) return;
     const isHb = action === 'heartbeat';
-    const rttScores = isHb ? this._rttScores() : {};
     const capScores = isHb ? this._capScores() : {};
     const reflexive = isHb ? this._reflexiveAddrs() : [];
     const uplinkKbps = this._estimateUplinkKbps();
@@ -652,7 +651,7 @@ export class VoiceSession extends EventTarget {
     const signed = await this.auth.sign({
       kind: 30078, created_at: replaceableTs(),
       tags: [['d', 'zellous-voice:' + this.roomId], ['action', action], ['channel', this.channelName], ['server', this.serverId], ['s', this.serverId]],
-      content: JSON.stringify({ action, name: this.displayName, channel: this.channelName, muted: !!this.userMuted, ts: Date.now(), rttScores, capScores, reflexive, uplinkKbps, uplinkClass, hub: this._sfuOwnClaim(), ...(this.stableRelay ? { stableRelay: true } : {}), ...(this.bridge ? { bridge: true } : {}), ...(this._localSpeaking ? { speaking: true } : {}) })
+      content: JSON.stringify({ action, name: this.displayName, channel: this.channelName, muted: !!this.userMuted, ts: Date.now(), capScores, reflexive, uplinkKbps, uplinkClass, hub: this._sfuOwnClaim(), ...(this.stableRelay ? { stableRelay: true } : {}), ...(this.bridge ? { bridge: true } : {}), ...(this._localSpeaking ? { speaking: true } : {}) })
     });
     this.pool.publish(signed);
   }
@@ -739,7 +738,6 @@ export class VoiceSession extends EventTarget {
     if (data.action === 'leave') { this.sfu.seen.delete(event.pubkey); this.sfu.suspect.delete(event.pubkey); }
     else this.sfu.seen.set(event.pubkey, { at: Date.now() - Math.min(Math.max(0, Date.now() - (data.ts || 0)), PRESENCE_LIVE_MS), claim: data.hub || null, cls: typeof data.uplinkClass === 'number' ? data.uplinkClass : 0, stable: data.stableRelay === true, bridge: data.bridge === true, ts: data.ts || 0, joinTs: data.action === 'join' ? (data.ts || 0) : (prev ? prev.joinTs : 0) });
     if (reborn) this._sfuReborn(event.pubkey);
-    if (data.rttScores) this.sfu.rttMatrix.set(event.pubkey, data.rttScores);
     if (data.capScores || data.uplinkKbps != null) {
       if (!this.sfu.capacityMatrix) this.sfu.capacityMatrix = new Map();
       this.sfu.capacityMatrix.set(event.pubkey, { ...(data.capScores || {}), _self: data.uplinkKbps || 0 });
@@ -1243,7 +1241,6 @@ export class VoiceSession extends EventTarget {
     this.sfu.routeFor = null;
     this.sfu.actor?.send({ type: 'dissolve' });
     this.sfu.hub = null;
-    this.sfu.rttMatrix.clear();
     this.sfu.capacityMatrix?.clear();
     this.sfu.reflexiveByPeer?.clear();
     this.sfu.seen.clear();
@@ -1254,7 +1251,6 @@ export class VoiceSession extends EventTarget {
   }
   _sfuStopStats() { if (this.sfu.watchdog) { clearInterval(this.sfu.watchdog); this.sfu.watchdog = null; } if (this.sfu.statsInterval) { clearInterval(this.sfu.statsInterval); this.sfu.statsInterval = null; } if (this.sfu.electionTimer) { clearTimeout(this.sfu.electionTimer); this.sfu.electionTimer = null; } }
   async _sfuPoll() {
-    const rttScores = {};
     const tasks = [];
     for (const [pk, peer] of this.peers) {
       if (!peer.pc || peer.pc.connectionState !== 'connected') continue;
@@ -1275,7 +1271,6 @@ export class VoiceSession extends EventTarget {
             lossFrac = Math.max(lossFrac, r.fractionLost);
           }
         });
-        if (pairRtt != null) rttScores[pk] = Math.round(pairRtt * 1000);
 
         let capKbps = null;
         if (availOut != null && availOut > 0) capKbps = Math.round(availOut / 1000);
@@ -1288,7 +1283,6 @@ export class VoiceSession extends EventTarget {
       }).catch(() => {}));
     }
     await Promise.all(tasks);
-    this.sfu.rttMatrix.set(this.auth.pubkey, rttScores);
     this._sfuPruneStale();
     this._sfuRelayAll();
     this._sfuMaybeElect();
@@ -1459,13 +1453,10 @@ export class VoiceSession extends EventTarget {
     this._sfuElect();
   }
 
-  _rttScores() { return this.sfu.rttMatrix.get(this.auth.pubkey) || {}; }
-
   debug() {
     const peers = [];
     for (const [pk, peer] of this.peers) peers.push({ pubkey: pk.slice(0, 12), fsmState: peer.fsm?.getSnapshot().value, iceState: peer.pc?.iceConnectionState, connState: peer.pc?.connectionState, candidates: peer.pendingCandidates.length, buffered: peer.bufferedCandidates.length });
-    const rttMatrix = {}; for (const [k, v] of this.sfu.rttMatrix) rttMatrix[k.slice(0, 12)] = v;
-    return { fsm: this.actor?.getSnapshot().value, peers, participants: this.getParticipants(), sfu: { mode: this.sfu.actor?.getSnapshot().value || 'mesh', hub: this.sfu.hub?.slice(0, 12) || null, rttMatrix }, retrySchedule: this.retrySchedule };
+    return { fsm: this.actor?.getSnapshot().value, peers, participants: this.getParticipants(), sfu: { mode: this.sfu.actor?.getSnapshot().value || 'mesh', hub: this.sfu.hub?.slice(0, 12) || null }, retrySchedule: this.retrySchedule };
   }
 
   heal() {
