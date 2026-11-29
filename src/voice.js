@@ -63,7 +63,7 @@ export class VoiceSession extends EventTarget {
     onAudioTrack = null, onVideoTrack = null, createPeerConnection = defaultCreatePeerConnection,
     pttMode = true, micSensitivity = SPEAKER_ACTIVE_RMS, noiseSuppression = true,
     echoCancellation = true, autoGainControl = true, audioQuality = DEFAULT_AUDIO_QUALITY, dtx = true, fec = true,
-    forceRelay = false, createClipVad = null, stableRelay = false
+    forceRelay = false, createClipVad = null, stableRelay = false, bridge = false
   }) {
     super();
     if (!fsm || !xstate || !relayPool || !auth || !mediaDevices) throw new Error('VoiceSession: missing deps');
@@ -97,6 +97,7 @@ export class VoiceSession extends EventTarget {
 
     this.forceRelay = !!forceRelay;
     this.stableRelay = !!stableRelay;
+    this.bridge = !!bridge;
 
     this.createClipVad = createClipVad;
     this.clipVad = null;
@@ -418,7 +419,7 @@ export class VoiceSession extends EventTarget {
 
   anyRemoteSpeaking() {
     if (!this._activeAnalyzers) return false;
-    for (const [k, a] of this._activeAnalyzers) if (k !== 'local' && a.speaking) return true;
+    for (const [k, a] of this._activeAnalyzers) if (k !== 'local' && a.speaking && !this.sfu.seen.get(k)?.bridge) return true;
     return false;
   }
 
@@ -647,7 +648,7 @@ export class VoiceSession extends EventTarget {
     const signed = await this.auth.sign({
       kind: 30078, created_at: replaceableTs(),
       tags: [['d', 'zellous-voice:' + this.roomId], ['action', action], ['channel', this.channelName], ['server', this.serverId]],
-      content: JSON.stringify({ action, name: this.displayName, channel: this.channelName, muted: !!this.userMuted, ts: Date.now(), rttScores, capScores, reflexive, uplinkKbps, uplinkClass, hub: this._sfuOwnClaim(), ...(this.stableRelay ? { stableRelay: true } : {}) })
+      content: JSON.stringify({ action, name: this.displayName, channel: this.channelName, muted: !!this.userMuted, ts: Date.now(), rttScores, capScores, reflexive, uplinkKbps, uplinkClass, hub: this._sfuOwnClaim(), ...(this.stableRelay ? { stableRelay: true } : {}), ...(this.bridge ? { bridge: true } : {}) })
     });
     this.pool.publish(signed);
   }
@@ -717,7 +718,7 @@ export class VoiceSession extends EventTarget {
     if (data.action !== 'leave' && prev && (data.ts || 0) < prev.ts) return;
     const reborn = data.action === 'join' && !!prev && (data.ts || 0) > prev.ts;
     if (data.action === 'leave') { this.sfu.seen.delete(event.pubkey); this.sfu.suspect.delete(event.pubkey); }
-    else this.sfu.seen.set(event.pubkey, { at: Date.now() - Math.min(Math.max(0, Date.now() - (data.ts || 0)), PRESENCE_LIVE_MS), claim: data.hub || null, cls: typeof data.uplinkClass === 'number' ? data.uplinkClass : 0, stable: data.stableRelay === true, ts: data.ts || 0, joinTs: data.action === 'join' ? (data.ts || 0) : (prev ? prev.joinTs : 0) });
+    else this.sfu.seen.set(event.pubkey, { at: Date.now() - Math.min(Math.max(0, Date.now() - (data.ts || 0)), PRESENCE_LIVE_MS), claim: data.hub || null, cls: typeof data.uplinkClass === 'number' ? data.uplinkClass : 0, stable: data.stableRelay === true, bridge: data.bridge === true, ts: data.ts || 0, joinTs: data.action === 'join' ? (data.ts || 0) : (prev ? prev.joinTs : 0) });
     if (reborn) this._sfuReborn(event.pubkey);
     if (data.rttScores) this.sfu.rttMatrix.set(event.pubkey, data.rttScores);
     if (data.capScores || data.uplinkKbps != null) {
