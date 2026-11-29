@@ -27,6 +27,8 @@ export const CATCHUP = Object.freeze({
   spliceMarginMeasuredFrames: 5,
   spliceMarginFallbackFrames: 10,
   alignMinCorrelation: 0.4,
+  alignTrustCorrelation: 0.6,
+  alignRecentShifts: 7,
   alignDecimate: 4,
   planMaxMs: 20000,
   voicedLabelThreshold: STOP_THRESHOLD,
@@ -164,8 +166,10 @@ export class PcmRing {
     if (!hole) return null;
     const [from, to] = hole;
     let startSample = from * CATCHUP.frameSamples - Math.round((muteMs / 1000) * CATCHUP.sampleRate);
-    const measured = this._alignShift(pcm, startSample, to);
-    const shift = measured || { samples: Math.round((CATCHUP.alignDefaultShiftMs / 1000) * CATCHUP.sampleRate), correlation: 0 };
+    const found = this._alignShift(pcm, startSample, to);
+    const measured = found && found.samples >= 0 && found.correlation >= CATCHUP.alignTrustCorrelation ? found : null;
+    if (measured) { (this.recentShifts ||= []).push(measured.samples); if (this.recentShifts.length > CATCHUP.alignRecentShifts) this.recentShifts.shift(); }
+    const shift = measured || { samples: this._fallbackShiftSamples(), correlation: 0 };
     startSample -= shift.samples;
     const margin = measured ? CATCHUP.spliceMarginMeasuredFrames : CATCHUP.spliceMarginFallbackFrames;
     const replacement = [];
@@ -191,6 +195,12 @@ export class PcmRing {
     while (this.frames.length > this.maxFrames) this._evictOne();
     if (filled) this.onVoiced?.();
     return { alignShiftMs: Math.round((shift.samples / CATCHUP.sampleRate) * 1000), alignCorrelation: Number(shift.correlation.toFixed(2)), holeFrames: to - from, holeStart: from, insertedFrames: replacement.length - (to - from), filledFrames: filled, voicedFrames: voiced, leadingUnplacedMs: Math.max(0, Math.round((-startSample / CATCHUP.sampleRate) * 1000)) };
+  }
+
+  _fallbackShiftSamples() {
+    const recent = this.recentShifts || [];
+    if (recent.length < 3) return Math.round((CATCHUP.alignDefaultShiftMs / 1000) * CATCHUP.sampleRate);
+    return [...recent].sort((x, y) => x - y)[recent.length >> 1];
   }
 
   _alignShift(pcm, startSample, holeEnd) {
