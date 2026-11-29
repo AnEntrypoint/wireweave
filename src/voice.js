@@ -1,7 +1,7 @@
 import { replaceableTs } from './dtag.js';
 import { createStreamTap } from './vad/stream-tap.js';
 import { deriveRoomId } from './voice-room-id.js';
-import { STABLE_HUB_HOLD_MS, STALL_GAP_MS, STALL_GRACE_MS, linkOf, noteHeartbeat, noteTransport, transportBytes, silenceMs, thresholdMs, linkAlive } from './hub-liveness.js';
+import { STABLE_HUB_BAN_MS, STABLE_HUB_HOLD_MS, STALL_GAP_MS, STALL_GRACE_MS, linkOf, noteHeartbeat, noteTransport, transportBytes, silenceMs, thresholdMs, linkAlive } from './hub-liveness.js';
 
 
 const DEFAULT_ICE_SERVERS = [
@@ -1229,6 +1229,7 @@ export class VoiceSession extends EventTarget {
     this.sfu.reflexiveByPeer?.clear();
     this.sfu.seen.clear();
     this.sfu.suspect.clear();
+    this.sfu.stableBan?.clear();
     this.sfu.pubkeyByShortId.clear();
     this._lastReflexive = null;
   }
@@ -1346,7 +1347,8 @@ export class VoiceSession extends EventTarget {
   _sfuPick(live) {
     const tally = new Map();
     for (const [, v] of live) if (v.claim && live.has(v.claim) && v.ts >= live.get(v.claim).joinTs) tally.set(v.claim, (tally.get(v.claim) || 0) + 1);
-    const stable = [...live].filter(([, v]) => v.stable && !v.lapsed).map(([pk]) => pk);
+    const now = Date.now();
+    const stable = [...live].filter(([pk, v]) => v.stable && !v.lapsed && !(this.sfu.stableBan?.get(pk) > now)).map(([pk]) => pk);
     const pool = stable.length ? stable : tally.size ? [...tally.keys()] : [...live.keys()];
     pool.sort((a, b) => ((tally.get(b) || 0) - (tally.get(a) || 0)) || (Number(!!live.get(a).lapsed) - Number(!!live.get(b).lapsed)) || (live.get(b).cls - live.get(a).cls) || (a > b ? -1 : 1));
     return pool[0];
@@ -1426,6 +1428,8 @@ export class VoiceSession extends EventTarget {
     const lost = this.sfu.hub;
     if (!lost || lost === this.auth.pubkey) return;
     if (!silent && this.peers.get(lost)?.pc?.connectionState === 'connected') return;
+    const lostLink = this.peers.get(lost) && linkOf(this.peers.get(lost));
+    if (this.sfu.seen.get(lost)?.stable && !(lostLink && (lostLink.hbAt || lostLink.netAt))) (this.sfu.stableBan ||= new Map()).set(lost, Date.now() + STABLE_HUB_BAN_MS);
     this.sfu.suspect.set(lost, Date.now());
     this.sfu.hub = null;
     this.sfu.routeFor = null;
