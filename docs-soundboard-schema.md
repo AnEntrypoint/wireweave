@@ -1,25 +1,60 @@
 # Soundboard and radio event schema (v1)
 
-All events are kind 30078 (replaceable per pubkey and d). `serverId` is the server id as used in `zellous-roles:<serverId>`; `roomId` is `deriveRoomId(serverId, channelName)` (the string `zellous` plus 16 hex characters, one per voice channel, so a radio event is per channel).
+Source of truth is this file at wireweave HEAD plus `src/soundboard-schema.js` (pure functions, same behaviour on send and receive). Code verified against pin 9429dde. All events are kind 30078 (replaceable per pubkey and d tag). `serverId` is the server id used in `zellous-roles:<serverId>`; its first segment is the creator's pubkey. `roomId` is `deriveRoomId(serverId, channelName)`: the string `zellous` plus 16 hex characters, one per voice channel.
+
+## Events
 
 | d tag | signer | content |
 |---|---|---|
-| `zellous-soundboard:<serverId>` | any member, one event per member | `{v:1, clips:[{id, name, url, sha256, bytes, durMs, order, allow}]}` |
-| `zellous-soundboard-hide:<serverId>` | server owner or an admin (the creator is the first segment of serverId; admins from `zellous-roles:<serverId>`) | `{v:1, hidden:["<authorPubkey>:<clipId>", ...]}` |
-| `zellous-sound:<roomId>` | the player | `{v:1, id, author, sha}` (older `{id}` events have no author or sha and are ignored by new clients) |
-| `zellous-radio:<roomId>` | server owner or an admin | `{v:1, on, url, name, volume}` plus tag `["s", "<serverId>"]` |
+| `zellous-soundboard:<serverId>` | any member, one event per member | `{v:1, clips:[{id, name, url, sha256, bytes, durMs, volume, order, allow}]}` |
+| `zellous-soundboard-hide:<serverId>` | creator or an admin | `{v:1, hidden:["<authorPubkey>:<clipId>", ...]}` (at most 200) |
+| `zellous-soundboard-mute:<serverId>` | moderator rank or above | `{v:1, muted:["<pubkey>", ...]}` (at most 200) |
+| `zellous-sound:<roomId>` | the player, plus tag `["s","<serverId>"]` | `{v:1, id, author, sha}` (older `{id}` events have no author or sha and are refused) |
+| `zellous-radio:<roomId>` | creator or an admin, plus tag `["s","<serverId>"]` | `{v:1, on, url, name, volume}` |
 
-Clip rules: `id` matches `[A-Za-z0-9_-]{1,40}`, `name` at most 32 characters, `url` http(s) to a Blossom blob, `sha256` is the blob's hex SHA-256 and receivers reject bytes that do not hash to it, `bytes` at most 1048576, `durMs` at most 15000, at most 24 clips per member, `order` ascending is the author's order. `allow` is `"all"`, `"mods"` (moderator and above), `"admins"` (admin and owner) or an array of 64-hex pubkeys; the author may always play their own clip, an admin may always play an array-allowed clip.
+Roles: creator is rank 4, admin 3, moderator 2, editor 1, member 0 (`zellous-roles:<serverId>`, same acceptance rule as wireweave roles.js).
 
-Built-in clips use author `builtin`, id `airhorn`, `rimshot`, `applause`, `crickets`, `trombone`, `boom`; their bytes are generated deterministically by `src/soundboard-builtin.js`, so no event or blob exists for them and `allow` is always `all` (an admin can still hide `builtin:<id>`).
+## Clips
 
-A play is valid for a receiver when the clip `author:id` exists on the merged board (or is built-in), its sha matches the play event's `sha`, it is not hidden by an owner/admin hide list, and `player` passes the clip's allow rule using the receiver's view of `zellous-roles:<serverId>`. The sender runs the same check before publishing.
+`id` matches `[A-Za-z0-9_-]{1,40}`; `name` at most 32 characters, control characters stripped; `url` http(s) to the blob; `sha256` the blob's lowercase hex SHA-256 (a receiver that fetches bytes not hashing to it must discard them); `bytes` at most 1048576; `durMs` at most 15000; `volume` 0.05..1, default 1 when absent (the sender applies it as gain); `order` ascending is the author's order (the array is re-sorted by it); at most 24 clips per member; ids unique per author. An entry failing any rule is dropped, the rest of the event is kept. `allow` is `"all"`, `"mods"` (rank 2 up), `"admins"` (rank 3 up) or an array of 64-hex pubkeys (an empty or all-invalid array becomes `"admins"`; rank 3 up may always play an array-allowed clip). The author may always play their own clip. Clip key is `<authorPubkey>:<id>`.
 
-Radio: `url` is the stream address (empty when unset), `volume` is 0..1, `name` is the station label. A radio event whose signer is not the owner or an admin of `serverId` is ignored. Play audio reaches the voice mix as the player's own outgoing audio track.
+Built-in clips use author `builtin` and ids `airhorn`, `rimshot`, `applause`, `crickets`, `trombone`, `boom`; their bytes are generated in `src/soundboard-builtin.js` (no event, no blob), `allow` is `all`, and an admin can hide `builtin:<id>`.
 
-## Additions (v1, backward compatible)
+Board: the merge of every member's event, each author's clips in author order. An event replaces the same author's previous one only if its created_at is newer. Hide list: union of the lists of signers with rank 3 up. Mute list: union of the lists of signers with rank 2 up, counting a target only when the target's rank is lower than the signer's.
 
-- Clip field `volume` (0.05..1, default 1 when absent): the sender applies it as gain when the clip enters the voice mix. Reason: per-clip level without re-uploading.
-- Mute list: kind 30078, d=`zellous-soundboard-mute:<serverId>`, content `{v:1, muted:["<pubkey>", ...]}`. Signers with moderator rank or above count, and only for targets of lower rank than the signer. A muted member's plays are refused on send and ignored on receive (the bridge should ignore them too). Reason: moderators need to stop one member's plays without removing their clips.
-- Rate limits (constants in `soundboard-schema.js`, same on send and receive): one play per sender per 2500 ms (receivers allow 1000 ms of timestamp slack, so a gap under 1500 ms is refused) and at most 6 accepted plays per room in any 10 s window. Reason: anti-spam. A play that fails either rule is not shown and not honoured; the audio still travels on the sender's track, so the bridge should drop that sender's clip audio if it enforces the rule.
-- Export file: `{format:"zellous-soundboard", v:1, clips:[{name,url,sha256,bytes,durMs,volume,allow}]}`; an import re-downloads every blob, checks the hash, size and duration, and gives every clip a new id.
+## A play is valid when (receiver and sender use the same checks)
+
+1. The clip `author:id` is on the merged board or built-in, and the event's `sha` equals the clip's sha256.
+2. The clip is not in the hide list.
+3. The player is not in the mute list.
+4. The player passes the clip's allow rule using the viewer's view of `zellous-roles:<serverId>`.
+5. The play passes the rate rules below.
+
+## Rate rules (constants in `soundboard-schema.js`)
+
+- `PLAY_COOLDOWN_MS = 2500`: one play per sender per room.
+- `ROOM_WINDOW_MS = 10000` and `ROOM_MAX_PLAYS = 6`: at most 6 admitted plays per room inside any 10 s window.
+- `COOLDOWN_TOLERANCE_MS = 1000`: receive-side slack for timestamp granularity.
+- Time base is the play event's `created_at` times 1000 (seconds resolution), not arrival time. A receiver also ignores a play event first seen more than 6000 ms after its created_at, and ignores an event id it has already processed.
+- State per room: the last admitted time per sender and the list of admitted times. Only admitted plays update it; refused plays count for nothing.
+- Order of checks: prune admitted times with `at - t >= 10000`; then cooldown: refuse `cooldown` when the sender has an admitted play and `at - last < 2500 - tolerance`; then room cap: refuse `busy` when 6 or more admitted times remain. Tolerance is 0 on send and 1000 on receive, so a receiver refuses a gap under 1500 ms and a sender refuses a gap under 2500 ms. A sender's own event is admitted through the same limiter when it comes back from the relay, so the sender's state matches the receivers'.
+
+### On send (client)
+
+Order: rate gate (`playGate`, reason `cooldown` or `busy` with `waitMs`), then board checks (clip missing, hidden, not allowed, muted), then audio checks (not connected, user muted, audio suspended, three clips already playing), then the clip enters the mix, then the play event is published. A refusal at any step publishes nothing and starts no audio, and the user sees a message (a toast) and, for the rate gate, a visible countdown; the sound row is `aria-disabled` while `waitMs > 0`.
+
+### On receive (client and bridge)
+
+A play failing the rate rules raises `sound-dropped` with reason `cooldown` or `busy`: no toast, no sound-pop-up, not counted. A play failing rules 1 to 4 is logged as refused with the reason (`not allowed`, `muted by a moderator`) and not shown. Neither case can stop audio already travelling on the sender's own voice track: the clip is that track. A bridge that enforces these rules must therefore decide per play event, and may drop that sender's audio for the clip's `durMs` plus a margin; it must not treat a refused play as an error of the room.
+
+## Radio
+
+`url` is the stream address (empty when unset, otherwise http or https), `volume` 0..1, `name` the station label (32 characters). `on:true` with an empty `url` is refused by the client that publishes it. A radio event whose signer is not the creator or a rank-3 admin of `serverId` is ignored (a client rechecks it when the roles event arrives). The decoder is the bridge operator's own ffmpeg; no binary ships with either repo. Radio audio reaches the voice mix only from the bridge; the client no longer synthesises any.
+
+## Export file
+
+`{format:"zellous-soundboard", v:1, clips:[{name,url,sha256,bytes,durMs,volume,allow}]}`. Import downloads every blob, checks hash, size (at most 1 MB) and duration (at most 15 s), gives each clip a new id, and skips and reports entries that fail.
+
+## Listener side
+
+A clip arrives as the sender's own audio, so a listener's own volume or mute for clips is applied to that sender's audio element for the clip's `durMs` plus 500 ms (their voice is affected for the same moment). This is client behaviour only and is not part of the wire format.
