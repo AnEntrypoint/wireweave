@@ -308,10 +308,19 @@ export class Soundboard extends EventTarget {
     await this.reorder(serverId, ids);
   }
 
+  _sharedSha(sha) {
+    for (const board of this.boards.values()) for (const member of board.values()) for (const c of member.clips) if (c.sha256 === sha) return true;
+    return false;
+  }
+
   async remove(serverId, id) {
     const { clips, at } = this._requireMine(serverId, id);
-    clips.splice(at, 1);
+    const [gone] = clips.splice(at, 1);
     await this._publishMine(serverId, clips);
+    this.buffers.delete(gone.sha256);
+    if (this._sharedSha(gone.sha256)) return { blob: 'kept', reason: 'another clip uses the same file' };
+    try { const res = await this.media.deleteBlob(gone.url); return { blob: 'deleted', host: res.host, status: res.status }; }
+    catch (e) { return { blob: 'failed', reason: e.message }; }
   }
 
   async setHidden(serverId, key, hide) {

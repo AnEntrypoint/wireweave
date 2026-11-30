@@ -50,6 +50,27 @@ export class Media {
     return url;
   }
 
+  async deleteBlob(url) {
+    let parsed;
+    try { parsed = new URL(url); } catch { throw new Error('not a blob address'); }
+    const hash = (/^\/([0-9a-f]{64})(\.[A-Za-z0-9]+)?$/.exec(parsed.pathname) || [])[1];
+    if (!hash) throw new Error('the address is not content addressed, so the host cannot be asked to delete it');
+    if (!this.auth.pubkey) throw new Error('Not authenticated');
+    const signed = await this.auth.sign({
+      kind: 24242, created_at: Math.floor(Date.now() / 1000),
+      tags: [['t', 'delete'], ['x', hash], ['expiration', String(Math.floor(Date.now() / 1000) + 600)]],
+      content: 'Delete ' + hash
+    });
+    const bytes = new TextEncoder().encode(JSON.stringify(signed));
+    let bin = '';
+    bytes.forEach((b) => { bin += String.fromCharCode(b); });
+    let res;
+    try { res = await fetch(parsed.origin + '/' + hash, { method: 'DELETE', headers: { Authorization: 'Nostr ' + btoa(bin) } }); }
+    catch (e) { throw new Error('the host did not answer the delete request (' + e.message + ')'); }
+    if (res.ok || res.status === 404) return { status: res.status, host: parsed.host };
+    throw new Error('the host ' + parsed.host + ' refused to delete the file (status ' + res.status + ')');
+  }
+
   async upload(file) {
     const errors = [];
     for (const srv of this.servers) {
