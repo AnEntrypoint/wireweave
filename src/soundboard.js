@@ -180,7 +180,7 @@ export class Soundboard extends EventTarget {
   }
 
   async _fetch(url) {
-    try { return await fetch(url, { signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) }); }
+    try { return await fetch(url, { signal: globalThis.AbortSignal.timeout(FETCH_TIMEOUT_MS) }); }
     catch (e) { throw new Error(e && e.name === 'TimeoutError' ? 'the storage host did not answer within ' + FETCH_TIMEOUT_MS / 1000 + ' s' : 'the storage host could not be reached'); }
   }
 
