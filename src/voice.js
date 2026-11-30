@@ -1,5 +1,5 @@
 import { replaceableTs } from './dtag.js';
-import { buildClipBus, disposeClipBus, outStream, playClip } from './voice-clips.js';
+import { buildClipBus, disposeClipBus, outStream, playClip, clipReadiness } from './voice-clips.js';
 import { createStreamTap } from './vad/stream-tap.js';
 import { deriveRoomId } from './voice-room-id.js';
 import { SPEAKER_ACTIVE_RMS, frameRms, isActive, stepSpeaking, meterLevel } from './voice-activity.js';
@@ -605,6 +605,8 @@ export class VoiceSession extends EventTarget {
   audioContext() { return this._ensureAudioCtx(); }
 
   playClip(buffer, gain) { return playClip(this, buffer, gain); }
+
+  clipReadiness() { return clipReadiness(this); }
 
   clipsPlaying() { return this._clipBus ? this._clipBus.playing : 0; }
 

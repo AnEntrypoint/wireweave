@@ -35,11 +35,17 @@ export const swapSenders = (s, from, to) => {
   }
 };
 
-export const playClip = (s, buffer, gain = 1) => {
+export const clipReadiness = (s) => {
   if (!s.roomId || s.actor.getSnapshot().matches('idle')) return { ok: false, reason: 'not-connected' };
   if (s.userMuted) return { ok: false, reason: 'muted' };
   if (!s._clipBus) return { ok: false, reason: 'no-audio' };
   if (s._clipBusCtx.state !== 'running') return { ok: false, reason: 'audio-suspended' };
+  return { ok: true };
+};
+
+export const playClip = (s, buffer, gain = 1) => {
+  const ready = clipReadiness(s);
+  if (!ready.ok) return ready;
   const ok = s._clipBus.play(buffer, { gain, onEnded: () => s._emit('clip-ended', {}) });
   if (!ok) return { ok: false, reason: 'busy' };
   s._emit('clip-started', { durMs: Math.round(buffer.duration * 1000) });
