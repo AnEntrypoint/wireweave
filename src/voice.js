@@ -1,4 +1,5 @@
 import { replaceableTs } from './dtag.js';
+import { buildClipBus, disposeClipBus, outStream, playClip } from './voice-clips.js';
 import { createStreamTap } from './vad/stream-tap.js';
 import { deriveRoomId } from './voice-room-id.js';
 import { SPEAKER_ACTIVE_RMS, frameRms, isActive, stepSpeaking, meterLevel } from './voice-activity.js';
@@ -139,6 +140,7 @@ export class VoiceSession extends EventTarget {
   }
 
   _releaseLocalMedia() {
+    disposeClipBus(this);
     if (this._localListenTrack) { this._localListenTrack.stop(); this._localListenTrack = null; }
     if (this.localStream) { this.localStream.getTracks().forEach(t => t.stop()); this.localStream = null; }
     if (this._activeAnalyzers) { for (const k of Array.from(this._activeAnalyzers.keys())) this._detachAnalyzer(k); }
@@ -184,6 +186,7 @@ export class VoiceSession extends EventTarget {
         this._attachAnalyzer('local', listenStream);
         this._startClipVad(listenStream);
       }
+      buildClipBus(this);
       this.actor.send({ type: 'connected' });
       this._subscribeSignals();
       this._subscribePresence();
@@ -222,6 +225,7 @@ export class VoiceSession extends EventTarget {
     if (this._activeAnalyzers) { for (const k of Array.from(this._activeAnalyzers.keys())) this._detachAnalyzer(k); }
     this._stopClipVad();
     if (this._outboundRec) { try { this._outboundRec.rec.stop(); } catch {} this._outboundRec = null; }
+    disposeClipBus(this);
     if (this._actx && this._actx.state !== 'closed') { try { this._actx.close(); } catch {} this._actx = null; }
     if (this.cameraStream) { this.cameraStream.getTracks().forEach(t => t.stop()); this.cameraStream = null; }
     if (this.localStream) { this.localStream.getTracks().forEach(t => t.stop()); this.localStream = null; }
@@ -600,6 +604,10 @@ export class VoiceSession extends EventTarget {
 
   audioContext() { return this._ensureAudioCtx(); }
 
+  playClip(buffer) { return playClip(this, buffer); }
+
+  clipsPlaying() { return this._clipBus ? this._clipBus.playing : 0; }
+
   getRemoteStream(peerPubkey) { return this.peers.get(peerPubkey)?.remoteStream || this.relayed.get(peerPubkey)?.remoteStream || null; }
 
   remoteKeys() { return [...this.peers.keys(), ...this.relayed.keys()]; }
@@ -770,7 +778,8 @@ export class VoiceSession extends EventTarget {
     }, CONNECT_TIMEOUT);
     const isOfferer = this.auth.pubkey > peerPubkey;
     if (isOfferer) {
-      if (this.localStream) this.localStream.getTracks().forEach(t => pc.addTransceiver(t, { direction: 'sendrecv', streams: [this.localStream] }));
+      const out = outStream(this);
+      if (out) out.getTracks().forEach(t => pc.addTransceiver(t, { direction: 'sendrecv', streams: [out] }));
       else pc.addTransceiver('audio', { direction: 'recvonly' });
       if (this.cameraStream) pc.addTransceiver(this.cameraStream.getVideoTracks()[0], { direction: 'sendrecv', streams: [this.cameraStream] });
     }
@@ -1002,8 +1011,9 @@ export class VoiceSession extends EventTarget {
       await pc.setRemoteDescription(new RTCSessionDescription(data.data));
       peer.remoteDescSet = true; drainBuf();
       const hasAudioTx = pc.getTransceivers().some(t => t.receiver.track?.kind === 'audio' && !peer.relayTxs?.has(t));
-      if (!hasAudioTx) pc.addTransceiver('audio', { direction: this.localStream ? 'sendrecv' : 'recvonly' });
-      if (this.localStream) { const hasSender = pc.getSenders().some(s => s.track?.kind === 'audio'); if (!hasSender) this.localStream.getTracks().forEach(t => pc.addTrack(t, this.localStream)); }
+      if (!hasAudioTx) pc.addTransceiver('audio', { direction: outStream(this) ? 'sendrecv' : 'recvonly' });
+      const outS = outStream(this);
+      if (outS) { const hasSender = pc.getSenders().some(s => s.track?.kind === 'audio'); if (!hasSender) outS.getTracks().forEach(t => pc.addTrack(t, outS)); }
       if (this.cameraStream) { const vt = pc.getTransceivers().find(t => t.receiver.track.kind === 'video' && !t.stopped && !t.sender.track && !peer.relayTxs?.has(t)); if (vt) { vt.direction = 'sendrecv'; vt.sender.replaceTrack(this.cameraStream.getVideoTracks()[0]).catch(() => {}); } }
       const a = await pc.createAnswer(); a.sdp = this._mungeDtx(a.sdp); await pc.setLocalDescription(a); fsmActor.send({ type: 'sent_answer' }); this._publishSignal(from, 'answer', a); this._armGatherWatch(peer, from);
     };

@@ -1,0 +1,46 @@
+const CLIP_GAIN = 0.8;
+const MAX_CONCURRENT = 3;
+
+export const createClipBus = (ctx, { micTrack = null, monitor = true } = {}) => {
+  const dest = ctx.createMediaStreamDestination();
+  let micSource = null;
+  if (micTrack) {
+    micSource = ctx.createMediaStreamSource(new MediaStream([micTrack]));
+    micSource.connect(dest);
+  }
+  const clipGain = ctx.createGain();
+  clipGain.gain.value = CLIP_GAIN;
+  const limiter = ctx.createDynamicsCompressor();
+  limiter.threshold.value = -6; limiter.knee.value = 6; limiter.ratio.value = 12; limiter.attack.value = 0.002; limiter.release.value = 0.1;
+  clipGain.connect(limiter);
+  limiter.connect(dest);
+  let monitorGain = null;
+  if (monitor) { monitorGain = ctx.createGain(); monitorGain.gain.value = 0.6; limiter.connect(monitorGain); monitorGain.connect(ctx.destination); }
+  const active = new Set();
+  let disposed = false;
+
+  return {
+    stream: dest.stream,
+    get track() { return dest.stream.getAudioTracks()[0] || null; },
+    get playing() { return active.size; },
+    play(buffer, { onEnded } = {}) {
+      if (disposed) return false;
+      if (active.size >= MAX_CONCURRENT) return false;
+      const src = ctx.createBufferSource();
+      src.buffer = buffer;
+      src.connect(clipGain);
+      active.add(src);
+      src.onended = () => { active.delete(src); try { src.disconnect(); } catch {} if (onEnded) onEnded(); };
+      src.start();
+      return true;
+    },
+    stopAll() { for (const s of [...active]) { try { s.stop(); } catch {} } },
+    setMonitor(on) { if (monitorGain) monitorGain.gain.value = on ? 0.6 : 0; },
+    dispose() {
+      disposed = true;
+      this.stopAll();
+      try { if (micSource) micSource.disconnect(); clipGain.disconnect(); limiter.disconnect(); if (monitorGain) monitorGain.disconnect(); } catch {}
+      dest.stream.getTracks().forEach((t) => t.stop());
+    },
+  };
+};

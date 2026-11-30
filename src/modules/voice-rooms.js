@@ -1,6 +1,7 @@
 import { registerProtocol } from './registry.js';
 import { dtag, replaceableTs } from '../dtag.js';
 import { deriveRoomId } from '../voice-room-id.js';
+import { parsePlayEvent, buildPlayContent, normalizeRadio, buildRadioContent, roleRank } from '../soundboard-schema.js';
 
 export const VOICE_ROOMS_KIND = 30078;
 export const OCCUPANT_FRESH_MS = 20000;
@@ -12,7 +13,7 @@ const PRESENCE_PREFIX = 'zellous-voice:';
 const SOUND_PREFIX = dtag('sound', '');
 const RADIO_PREFIX = dtag('radio', '');
 
-export const createVoiceRooms = ({ relayPool, auth, now = () => Date.now() }) => {
+export const createVoiceRooms = ({ relayPool, auth, roles = null, now = () => Date.now() }) => {
   const listeners = new Set();
   const watches = new Map();
   const rooms = new Map();
@@ -25,7 +26,7 @@ export const createVoiceRooms = ({ relayPool, auth, now = () => Date.now() }) =>
 
   const notify = (type, detail) => listeners.forEach((fn) => fn(type, detail));
   const roomOf = (roomId) => rooms.get(roomId) || null;
-  const stateOf = (room) => { if (!room.occupants) { room.occupants = new Map(); room.radio = { on: false, by: null, at: 0 }; } return room; };
+  const stateOf = (room) => { if (!room.occupants) { room.occupants = new Map(); room.radio = { on: false, url: '', name: '', volume: 1, by: null, at: 0 }; } return room; };
 
   const fresh = (o) => !o.left && now() - o.ts < OCCUPANT_FRESH_MS;
 
@@ -41,16 +42,32 @@ export const createVoiceRooms = ({ relayPool, auth, now = () => Date.now() }) =>
     seen.add(event.id);
     if (seen.size > 500) seen.delete(seen.values().next().value);
     if (now() - event.created_at * 1000 > SOUND_FRESH_MS) return;
-    notify('sound', { serverId: room.serverId, channelName: room.channelName, soundId: String(data.id || ''), by: event.pubkey, at: event.created_at * 1000, self: event.pubkey === auth.pubkey });
+    const play = parsePlayEvent(event);
+    if (!play) return;
+    notify('sound', { serverId: room.serverId, channelName: room.channelName, soundId: play.id, author: play.author, sha: play.sha, play, by: event.pubkey, at: play.at, self: event.pubkey === auth.pubkey });
   };
+
+  const mayConfigureRadio = (serverId, pubkey) => !!roles && roleRank(roles.getRole(serverId, pubkey)) >= 3;
 
   const ingestRadio = (room, event, data) => {
     if (room.radio.at > event.created_at) return;
-    const on = !!data.on;
-    const changed = room.radio.on !== on;
-    room.radio = { on, by: event.pubkey, at: event.created_at };
-    if (changed) notify('radio', { serverId: room.serverId, channelName: room.channelName, on });
+    if (!mayConfigureRadio(room.serverId, event.pubkey)) { room.radioPending = event; return; }
+    room.radioPending = null;
+    const next = normalizeRadio(data);
+    if (!next) return;
+    const prev = room.radio;
+    room.radio = { ...next, by: event.pubkey, at: event.created_at };
+    if (prev.on !== next.on || prev.url !== next.url || prev.name !== next.name || prev.volume !== next.volume) notify('radio', { serverId: room.serverId, channelName: room.channelName, on: next.on });
   };
+
+  if (roles) roles.addEventListener('updated', () => {
+    for (const room of rooms.values()) {
+      const pending = room.radioPending;
+      if (!pending) continue;
+      let data; try { data = JSON.parse(pending.content); } catch { room.radioPending = null; continue; }
+      ingestRadio(room, pending, data);
+    }
+  });
 
   const onEvent = (event) => {
     const d = ((event.tags || []).find((t) => t[0] === 'd') || [])[1] || '';
@@ -80,9 +97,9 @@ export const createVoiceRooms = ({ relayPool, auth, now = () => Date.now() }) =>
     return null;
   };
 
-  const publish = async (d, content) => {
+  const publish = async (d, content, extraTags = []) => {
     if (!auth.isLoggedIn()) throw new Error('Sign in first');
-    const signed = await auth.sign({ kind: VOICE_ROOMS_KIND, created_at: replaceableTs(), tags: [['d', d]], content: JSON.stringify(content) });
+    const signed = await auth.sign({ kind: VOICE_ROOMS_KIND, created_at: replaceableTs(), tags: [['d', d], ...extraTags], content: typeof content === 'string' ? content : JSON.stringify(content) });
     relayPool.publish(signed);
     onEvent(signed);
     return signed;
@@ -125,14 +142,24 @@ export const createVoiceRooms = ({ relayPool, auth, now = () => Date.now() }) =>
       if (!room || !room.radio.on) return false;
       return [...room.occupants.values()].some(fresh);
     },
-    async playSound(serverId, channelName, soundId) {
+    cooldownLeftMs() { return Math.max(0, lastSoundAt + SOUND_COOLDOWN_MS - now()); },
+    async playSound(serverId, channelName, { id, author, sha }) {
       if (now() < lastSoundAt + SOUND_COOLDOWN_MS) return false;
       lastSoundAt = now();
-      await publish(dtag('sound', await roomIdFor(serverId, channelName)), { id: soundId });
+      await publish(dtag('sound', await roomIdFor(serverId, channelName)), buildPlayContent({ id, author, sha }), [['s', serverId]]);
       return true;
     },
-    async setRadio(serverId, channelName, on) {
-      await publish(dtag('radio', await roomIdFor(serverId, channelName)), { on: !!on });
+    radioConfig(serverId, channelName) {
+      const room = findRoom(serverId, channelName);
+      return room ? { on: room.radio.on, url: room.radio.url, name: room.radio.name, volume: room.radio.volume, by: room.radio.by } : { on: false, url: '', name: '', volume: 1, by: null };
+    },
+    async setRadio(serverId, channelName, config) {
+      if (!mayConfigureRadio(serverId, auth.pubkey)) throw new Error('Only an admin can change the radio');
+      const current = this.radioConfig(serverId, channelName);
+      const next = normalizeRadio({ ...current, ...(typeof config === 'boolean' ? { on: config } : config) });
+      if (!next) throw new Error('the station address is not a valid http(s) URL');
+      if (next.on && !next.url) throw new Error('set a station address before turning the radio on');
+      await publish(dtag('radio', await roomIdFor(serverId, channelName)), buildRadioContent(next), [['s', serverId]]);
     },
     async watchCounts(serverIds) {
       const ids = [...new Set(serverIds)].sort();

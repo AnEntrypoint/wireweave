@@ -27,6 +27,7 @@ import { register } from './debug.js';
 import { createFeedback } from './feedback.js';
 import { createAccount } from './account.js';
 import { createRemoteSigner } from './remote-signer.js';
+import { createSoundboard } from './soundboard.js';
 import * as modules from './modules/index.js';
 
 export const createWireweave = ({
@@ -66,6 +67,7 @@ export const createWireweave = ({
   const pins = createPins({ relayPool: pool, auth });
   const selfRoles = createSelfRoles({ relayPool: pool, auth });
   const presence = createPresence({ relayPool: pool, auth });
+  const soundboard = createSoundboard({ relayPool: pool, auth, roles, media });
 
   let currentChannelId = null;
   const chat = createChat({
@@ -158,7 +160,7 @@ export const createWireweave = ({
   };
 
   const api = {
-    pool, auth, fsm, message, bans, roles, settings, pages, media, channels, servers, chat, reactions, mutes, unread, forum, pins, selfRoles, presence, membership, events, polls, account, remote, modules,
+    pool, auth, fsm, message, bans, roles, settings, pages, media, channels, servers, chat, reactions, mutes, unread, forum, pins, selfRoles, presence, soundboard, membership, events, polls, account, remote, modules,
     get voice() { return voice; },
     ensureVoice,
     get dm() { return dm; },
