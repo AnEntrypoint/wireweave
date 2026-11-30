@@ -35,6 +35,7 @@ const minePow = (getEventHash, template, difficulty, maxIterations = 2_000_000) 
 const PROFILE_MISS_TTL_MS = 10 * 60 * 1000;
 const PROFILE_BATCH_MS = 150;
 const PROFILE_BATCH_MAX = 40;
+const PROFILE_LIVE_MAX = 150;
 const PROFILE_EOSE_WAIT_MS = 4000;
 
 export class Chat extends EventTarget {
@@ -327,11 +328,27 @@ export class Chat extends EventTarget {
     this._profileTimer = setTimeout(() => { this._profileTimer = null; this._flushProfiles(); }, PROFILE_BATCH_MS);
   }
 
+  _ingestProfile(event) {
+    const known = this._profileEvents?.get(event.pubkey);
+    if (known && known >= event.created_at) return;
+    (this._profileEvents ||= new Map()).set(event.pubkey, event.created_at);
+    try { this.profiles.set(event.pubkey, JSON.parse(event.content)); this._profileMiss?.delete(event.pubkey); this._applyBridgeIdentity(event.pubkey); this._emit('profile', { pubkey: event.pubkey, profile: this.profiles.get(event.pubkey) }); } catch {}
+  }
+
+  _watchProfilesLive(batch) {
+    const live = (this._liveAuthors ||= new Set());
+    for (const pk of batch) { live.delete(pk); live.add(pk); }
+    while (live.size > PROFILE_LIVE_MAX) live.delete(live.values().next().value);
+    this._liveSince ||= Math.floor(Date.now() / 1000) - 5;
+    this.pool.subscribe('profiles-live', [{ kinds: [0], authors: [...live], since: this._liveSince }], (event) => this._ingestProfile(event));
+  }
+
   _flushProfiles() {
     const batch = [...this._profileQueue].slice(0, PROFILE_BATCH_MAX);
     batch.forEach((pk) => this._profileQueue.delete(pk));
     if (this._profileQueue.size) this._profileTimer = setTimeout(() => { this._profileTimer = null; this._flushProfiles(); }, PROFILE_BATCH_MS);
     if (!batch.length) return;
+    this._watchProfilesLive(batch);
     const subId = 'profiles-' + batch[0].slice(0, 8) + '-' + batch.length + '-' + Date.now().toString(36);
     const eoseFrom = new Set();
     const openCount = () => [...(this.pool.relays?.values() || [])].filter((r) => r.ws?.readyState === 1).length;
@@ -349,12 +366,7 @@ export class Chat extends EventTarget {
     };
     this.pool.subscribe(subId,
       [{ kinds: [0], authors: batch }],
-      (event) => {
-        const known = this._profileEvents?.get(event.pubkey);
-        if (known && known >= event.created_at) return;
-        (this._profileEvents ||= new Map()).set(event.pubkey, event.created_at);
-        try { this.profiles.set(event.pubkey, JSON.parse(event.content)); this._applyBridgeIdentity(event.pubkey); this._emit('profile', { pubkey: event.pubkey, profile: this.profiles.get(event.pubkey) }); } catch {}
-      },
+      (event) => this._ingestProfile(event),
       (url) => {
         eoseFrom.add(url);
         if (eoseFrom.size >= openRelays()) finish();
