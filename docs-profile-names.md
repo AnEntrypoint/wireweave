@@ -38,3 +38,15 @@ A reader that wants to match the client uses: nick (per server) then `name` then
 - Query kind 0 with `{"kinds":[0],"authors":[...]}` and nicks with `{"kinds":[30078],"#d":["zellous-nick:<serverId>"]}`.
 - Escape names before rendering. Names are plain text, up to 32 characters, with no markup.
 - Cache the fallback only briefly: a user can save a name at any time and it replaces the fallback.
+
+
+## Picture (avatar)
+
+- Field: kind 0 `picture` (a string, the same key every Nostr client uses). Zellous reads no other key for the avatar (`banner` and `zbanner` are the profile banner, not the avatar).
+- Accepted values (`safeImageUrl`, same on write and read): an `https://` address of at most 1900 characters with no whitespace, quotes, angle brackets, parentheses or backslash; or a `data:image/(png|jpeg|webp|gif|svg+xml);(base64|utf8),...` URL of at most 60000 characters. `http://`, `javascript:` and anything else is dropped and the client shows the initial letter on a coloured circle.
+- What the client publishes: choosing a file in Settings > My account > Upload resizes it to 256 by 256 pixels (centre crop, JPEG, at most 200 KB), uploads it to Blossom, reads it back and checks its SHA-256, and only then publishes kind 0 with `picture` set to the hosted `https://` address (about 80 to 90 characters, extension `.jpg` not guaranteed: the host decides). Pasting an `https://` address in the same pane publishes it as typed. "Generate" publishes a generated SVG `data:image/svg+xml` URL (not usable on Discord). A reader that needs a raster image for Discord should use the `picture` only when it starts with `https://` and otherwise use its own default avatar.
+- Measured on the deployed page (ledger 329): the kind 0 carrying the hosted picture reached all four default relays.
+
+## Bridged messages (per message, not per key)
+
+A Discord-origin kind 42 carries `["t","zdb-bridge"]`, `["zdb-name","<name, max 64>"]` and optionally `["zdb-avatar","<https image address>"]`. The client takes the name and picture from the tags of each message (`msg.bridgeUser`), so several Discord users signed by one bridge key show under their own names and avatars, and consecutive messages from different Discord users are not merged into one run. A `zdb-avatar` that is not an `https://` image address is ignored (initial letter). The image is preloaded: the initial letter on a coloured circle shows while it loads and stays if it fails to load; there is no empty circle and no npub at any point. The bridge must send the tags on every message.

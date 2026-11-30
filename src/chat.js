@@ -247,6 +247,17 @@ export class Chat extends EventTarget {
     this._applyBridgeIdentity(event.pubkey);
   }
 
+  _bridgeUserOf(event, tTags) {
+    if (!tTags.includes(BRIDGE_TAG)) return null;
+    const tags = event.tags || [];
+    const tagged = (key) => (tags.find((t) => t[0] === key) || [])[1];
+    const legacy = tTags.find((t) => typeof t === 'string' && t.startsWith(BRIDGE_USER_PREFIX));
+    const name = String(tagged('zdb-name') || (legacy ? safeDecode(legacy.slice(BRIDGE_USER_PREFIX.length)) : '')).replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 64);
+    const picture = safeImageUrl(String(tagged('zdb-avatar') || ''));
+    if (!name && !picture) return null;
+    return { name, picture };
+  }
+
   _applyBridgeIdentity(pubkey) {
     const b = this._bridgeProfiles?.get(pubkey);
     if (!b) return;
@@ -271,7 +282,8 @@ export class Chat extends EventTarget {
     const field = (key) => { const f = imeta && imeta.slice(1).find(x => typeof x === 'string' && x.startsWith(key + ' ')); return f ? f.slice(key.length + 1) : null; };
     const media = imeta && field('url') ? { url: field('url'), mime: field('m') || '', size: Number(field('size')) || null } : null;
     const previews = (event.tags || []).filter((t) => t[0] === 'preview' && /^https?:\/\//.test(t[1] || '')).slice(0, 3).map((t) => ({ url: t[1], title: String(t[2] || '').slice(0, 120), description: String(t[3] || '').slice(0, 240), image: /^https:\/\//.test(t[4] || '') ? t[4] : '' }));
-    return { id: event.id, type: 'text', userId: event.pubkey, content: event.content, timestamp: event.created_at * 1000, tags: tTags, replyTo, ...(media ? { media } : {}), ...(previews.length ? { previews } : {}) };
+    const bridgeUser = this._bridgeUserOf(event, tTags);
+    return { id: event.id, type: 'text', userId: event.pubkey, ...(bridgeUser ? { bridgeUser } : {}), content: event.content, timestamp: event.created_at * 1000, tags: tTags, replyTo, ...(media ? { media } : {}), ...(previews.length ? { previews } : {}) };
   }
 
   _addMessage(msg) {
