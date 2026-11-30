@@ -58,3 +58,37 @@ A play failing the rate rules raises `sound-dropped` with reason `cooldown` or `
 ## Listener side
 
 A clip arrives as the sender's own audio, so a listener's own volume or mute for clips is applied to that sender's audio element for the clip's `durMs` plus 500 ms (their voice is affected for the same moment). This is client behaviour only and is not part of the wire format.
+
+## Rules for an implementation that must match (bridge and clients)
+
+Identifier: everything that is per channel, a radio config and a play, is keyed by `roomId = deriveRoomId(serverId, channelName)` (exactly `"zellous" + hex(SHA-256(utf8(serverId + ":voice:" + channelName))).slice(0, 16)`, lowercase hex, the channel name as stored with its case and spaces; see `src/voice-room-id.js` and `src/channel-hex.js`). The d tags are `zellous-radio:<roomId>` and `zellous-sound:<roomId>`; `serverId` goes in the `s` tag. The Radio pane lists the server's voice channels (the channel events are the source of truth for which rooms exist, because that is the only way a member can join one) and shows each card's `roomId`; a bridge that serves a room whose channel is not in the server's channel list must create that voice channel (owner or admin) before an admin can configure its radio from the pane. The bridge maps a Discord voice channel to the Zellous room by the channel name and uses the same `roomId`.
+
+Play limiter (the same code runs in clients, `createPlayLimiter`). Constants: cooldown 2500 ms, window 10000 ms, cap 6, receive slack 1000 ms. Per room, in memory, per receiver:
+- `lastBy[sender]`: `at` of the sender's last admitted play. `recent`: the `at` values of admitted plays. `at` is always the play event's `created_at` times 1000, never the arrival time.
+- Input is processed in arrival order. Two receivers can therefore disagree about a play that lands within a boundary; that is accepted and not corrected. A play whose event is more than 6000 ms older than the receiver's clock when first seen is ignored and neither admitted nor counted (so a late joiner starts with empty state, and a relay replaying history does not fill it). An event id is processed once.
+- To judge a play: delete every `recent` entry with `at - t >= 10000`. Then, if `lastBy[sender]` exists and `at - last < 2500 - slack` (slack 1000 when judging someone else's event, 0 when a sender judges its own next play), refuse `cooldown` with wait `2500 - (at - last)`. Otherwise, if `recent` has 6 or more entries, refuse `busy` with wait `10000 - (at - recent[0])`. Otherwise admit: set `lastBy[sender] = at` and push `at`.
+- Refused plays change no state. The cooldown test comes before the cap test. The window test is on the entry's age, so a play exactly 10000 ms after an entry no longer counts it.
+- Nobody is exempt: not the owner, admins, moderators or editors, and not the bridge's own identity. Every pubkey has its own cooldown, and every admitted play from any pubkey counts toward the room's 6. A bridge that plays clips on behalf of several Discord users under its own Zellous identity therefore shares one cooldown and its plays count as one sender. Mute exemption is different: the mute list cannot mute a member of equal or higher rank than the signer, so the owner is never mutable and an admin only by the owner.
+- Enforcement on audio: when a play is refused for any reason (limiter, not allowed, hidden, muted, unknown clip) a receiver may drop the sender's audio from the moment it sees the event for the clip's `durMs` plus 1500 ms (15000 ms plus 1500 ms when the clip is unknown to it). A conforming sender publishes the event about 350 ms before the clip's audio starts.
+
+Test vector (receiving side, one room, all senders unmuted, times are event `at` in ms; each line is one event in this order):
+
+| event | verdict |
+|---|---|
+| A@0 | ok |
+| A@1400 | cooldown (wait 1100) |
+| A@1500 | ok (gap 1500 is not under 2500 - 1000) |
+| B@1600 | ok |
+| A@4000 | ok |
+| B@4100 | ok |
+| C@5000 | ok (6th admitted: 0, 1500, 1600, 4000, 4100, 5000) |
+| A@6600 | busy (wait 3400) |
+| B@6700 | busy (wait 3300) |
+| C@7600 | busy (wait 2400) |
+| D@8000 | busy (wait 2000) |
+| A@9900 | busy (wait 100) |
+| D@10000 | ok (the entry at 0 is exactly 10000 old and is dropped, 5 remain) |
+| A@10001 | busy (cooldown passes, 6 entries remain, wait 1499) |
+| B@10100 | busy (wait 1400) |
+
+Sending side (slack 0): A@0 ok; A@2400 refused cooldown (wait 100); A@2500 ok.

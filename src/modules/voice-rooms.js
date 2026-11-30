@@ -155,7 +155,7 @@ export const createVoiceRooms = ({ relayPool, auth, roles = null, now = () => Da
     },
     radioConfig(serverId, channelName) {
       const room = findRoom(serverId, channelName);
-      return room ? { on: room.radio.on, url: room.radio.url, name: room.radio.name, volume: room.radio.volume, by: room.radio.by } : { on: false, url: '', name: '', volume: 1, by: null };
+      return room ? { roomId: room.roomId || null, on: room.radio.on, url: room.radio.url, name: room.radio.name, volume: room.radio.volume, by: room.radio.by } : { roomId: null, on: false, url: '', name: '', volume: 1, by: null };
     },
     async setRadio(serverId, channelName, config) {
       if (!mayConfigureRadio(serverId, auth.pubkey)) throw new Error('Only an admin can change the radio');
