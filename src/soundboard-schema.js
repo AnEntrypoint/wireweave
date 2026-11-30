@@ -38,7 +38,11 @@ export const normalizeAllow = (allow) => {
 
 export const cleanName = (name) => String(name == null ? '' : name).replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, MAX_NAME_CHARS);
 
+const LOOPBACK = new Set(['localhost', '127.0.0.1', '[::1]']);
+
 export const validUrl = (url) => { try { const u = new URL(url); return u.protocol === 'https:' || u.protocol === 'http:'; } catch { return false; } };
+
+export const validBlobUrl = (url) => { try { const u = new URL(url); return u.protocol === 'https:' || (u.protocol === 'http:' && LOOPBACK.has(u.hostname)); } catch { return false; } };
 
 export const normalizeVolume = (v) => { const n = Number(v); return v == null || !Number.isFinite(n) ? 1 : Math.min(1, Math.max(0.05, Math.round(n * 100) / 100)); };
 
@@ -48,7 +52,7 @@ export const normalizeClip = (raw) => {
   const name = cleanName(raw.name);
   const bytes = Number(raw.bytes);
   const durMs = Number(raw.durMs);
-  if (!id || !name || !validUrl(raw.url) || !isHex(raw.sha256, 64)) return null;
+  if (!id || !name || !validBlobUrl(raw.url) || !isHex(raw.sha256, 64)) return null;
   if (!(bytes > 0 && bytes <= MAX_CLIP_BYTES) || !(durMs > 0 && durMs <= MAX_CLIP_MS)) return null;
   return { id, name, url: raw.url, sha256: raw.sha256, bytes: Math.floor(bytes), durMs: Math.floor(durMs), volume: normalizeVolume(raw.volume), order: Number.isFinite(Number(raw.order)) ? Number(raw.order) : 0, allow: normalizeAllow(raw.allow) };
 };

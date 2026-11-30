@@ -16,7 +16,7 @@ Roles: creator is rank 4, admin 3, moderator 2, editor 1, member 0 (`zellous-rol
 
 ## Clips
 
-`id` matches `[A-Za-z0-9_-]{1,40}`; `name` at most 32 characters, control characters stripped; `url` http(s) to the blob; `sha256` the blob's lowercase hex SHA-256 (a receiver that fetches bytes not hashing to it must discard them); `bytes` at most 1048576; `durMs` at most 15000; `volume` 0.05..1, default 1 when absent (the sender applies it as gain); `order` ascending is the author's order (the array is re-sorted by it); at most 24 clips per member; ids unique per author. An entry failing any rule is dropped, the rest of the event is kept. `allow` is `"all"`, `"mods"` (rank 2 up), `"admins"` (rank 3 up) or an array of 64-hex pubkeys (an empty or all-invalid array becomes `"admins"`; rank 3 up may always play an array-allowed clip). The author may always play their own clip. Clip key is `<authorPubkey>:<id>`.
+`id` matches `[A-Za-z0-9_-]{1,40}`; `name` at most 32 characters, control characters stripped; `url` https to the blob (plain http only for loopback hosts, so a client never fetches an arbitrary http address); `sha256` the blob's lowercase hex SHA-256 (a receiver that fetches bytes not hashing to it must discard them); `bytes` at most 1048576; `durMs` at most 15000; `volume` 0.05..1, default 1 when absent (the sender applies it as gain); `order` ascending is the author's order (the array is re-sorted by it); at most 24 clips per member; ids unique per author. An entry failing any rule is dropped, the rest of the event is kept. `allow` is `"all"`, `"mods"` (rank 2 up), `"admins"` (rank 3 up) or an array of 64-hex pubkeys (an empty or all-invalid array becomes `"admins"`; rank 3 up may always play an array-allowed clip). The author may always play their own clip. Clip key is `<authorPubkey>:<id>`.
 
 Built-in clips use author `builtin` and ids `airhorn`, `rimshot`, `applause`, `crickets`, `trombone`, `boom`; their bytes are generated in `src/soundboard-builtin.js` (no event, no blob), `allow` is `all`, and an admin can hide `builtin:<id>`.
 
@@ -53,7 +53,7 @@ A play failing the rate rules raises `sound-dropped` with reason `cooldown` or `
 
 ## Export file
 
-`{format:"zellous-soundboard", v:1, clips:[{name,url,sha256,bytes,durMs,volume,allow}]}`. Import downloads every blob, checks hash, size (at most 1 MB) and duration (at most 15 s), gives each clip a new id, and skips and reports entries that fail.
+`{format:"zellous-soundboard", v:1, clips:[{name,url,sha256,bytes,durMs,volume,allow}]}`. Import downloads every blob, checks hash, size (at most 1 MB) and duration (at most 15 s), gives each clip a new id, and skips and reports entries that fail or that repeat a clip already on the importer's board (same sha256 and name). Every blob fetch times out after 15 s.
 
 ## Listener side
 

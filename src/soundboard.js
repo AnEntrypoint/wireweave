@@ -10,6 +10,8 @@ import {
 const newId = () => Array.from(crypto.getRandomValues(new Uint8Array(6)), (b) => b.toString(36).padStart(2, '0')).join('').slice(0, 10);
 
 const LOAD_TIMEOUT_MS = 4000;
+const FETCH_TIMEOUT_MS = 15000;
+const BUFFER_CACHE_MAX = 16;
 
 export class Soundboard extends EventTarget {
   constructor({ relayPool, auth, roles, media, now = () => Date.now() }) {
@@ -19,6 +21,7 @@ export class Soundboard extends EventTarget {
     this.boards = new Map();
     this.hides = new Map();
     this.mutes = new Map();
+    this.rolesOff = new Map();
     this.loaded = new Set();
     this.subs = new Map();
     this.buffers = new Map();
@@ -43,7 +46,9 @@ export class Soundboard extends EventTarget {
     const subId = 'soundboard-' + String(serverId).slice(0, 48);
     this.subs.set(serverId, subId);
     this.roles.subscribe(serverId);
-    this.roles.addEventListener('updated', (e) => { if (e.detail.serverId === serverId) this._changed(serverId); });
+    const onRoles = (e) => { if (e.detail.serverId === serverId) this._changed(serverId); };
+    this.roles.addEventListener('updated', onRoles);
+    this.rolesOff.set(serverId, () => this.roles.removeEventListener('updated', onRoles));
     this.boards.set(serverId, new Map());
     this.hides.set(serverId, new Map());
     this.mutes.set(serverId, new Map());
@@ -56,6 +61,8 @@ export class Soundboard extends EventTarget {
     const subId = this.subs.get(serverId);
     if (!subId) return;
     this.pool.unsubscribe(subId);
+    const off = this.rolesOff.get(serverId);
+    if (off) { off(); this.rolesOff.delete(serverId); }
     this.subs.delete(serverId); this.boards.delete(serverId); this.hides.delete(serverId); this.mutes.delete(serverId); this.loaded.delete(serverId);
   }
 
@@ -172,6 +179,17 @@ export class Soundboard extends EventTarget {
     catch { throw new Error('that file is not audio this browser can decode'); }
   }
 
+  async _fetch(url) {
+    try { return await fetch(url, { signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) }); }
+    catch (e) { throw new Error(e && e.name === 'TimeoutError' ? 'the storage host did not answer within ' + FETCH_TIMEOUT_MS / 1000 + ' s' : 'the storage host could not be reached'); }
+  }
+
+  _remember(sha, buf) {
+    this.buffers.delete(sha);
+    this.buffers.set(sha, buf);
+    while (this.buffers.size > BUFFER_CACHE_MAX) this.buffers.delete(this.buffers.keys().next().value);
+  }
+
   async buffer(entry, voice) {
     const cached = this.buffers.get(entry.sha256);
     if (cached) return cached;
@@ -180,7 +198,7 @@ export class Soundboard extends EventTarget {
       let bytes;
       if (entry.builtin) bytes = (this.builtins || await this.ready()).find((b) => b.key === entry.key).data;
       else {
-        const res = await fetch(entry.url);
+        const res = await this._fetch(entry.url);
         if (!res.ok) throw new Error('clip download failed: ' + res.status);
         bytes = new Uint8Array(await res.arrayBuffer());
         if (bytes.length > MAX_CLIP_BYTES) throw new Error('clip is larger than the ' + MAX_CLIP_BYTES + ' byte limit');
@@ -188,7 +206,7 @@ export class Soundboard extends EventTarget {
       }
       const buf = await this.decode(bytes, voice);
       if (buf.duration * 1000 > MAX_CLIP_MS + 50) throw new Error('clip is longer than ' + MAX_CLIP_MS / 1000 + ' s');
-      this.buffers.set(entry.sha256, buf);
+      this._remember(entry.sha256, buf);
       return buf;
     })();
     this.pending.set(entry.sha256, job);
@@ -222,14 +240,14 @@ export class Soundboard extends EventTarget {
     onStage('uploading');
     const result = await this.media.upload(file);
     onStage('verifying');
-    const back = await fetch(result.url);
+    const back = await this._fetch(result.url);
     if (!back.ok) throw new Error('uploaded clip could not be read back: ' + back.status);
     if (await sha256Hex(new Uint8Array(await back.arrayBuffer())) !== sha256) throw new Error('the storage server returned different bytes than were uploaded');
     const clean = cleanName(name || file.name.replace(/\.[^.]+$/, '')) || 'clip';
     const clip = { id: newId(), name: clean, url: result.url, sha256, bytes: bytes.length, durMs, allow: normalizeAllow(allow), volume: 1 };
     onStage('publishing');
     await this._publishMine(serverId, [...this._mine(serverId), clip]);
-    this.buffers.set(sha256, buf);
+    this._remember(sha256, buf);
     return clip;
   }
 
@@ -277,14 +295,15 @@ export class Soundboard extends EventTarget {
       if (!clip) { skipped.push({ name: String(raw && raw.name), reason: 'the entry is not a valid clip' }); continue; }
       onStage('checking ' + clip.name);
       try {
-        const res = await fetch(clip.url);
+        if (mine.concat(added).some((c) => c.sha256 === clip.sha256 && c.name === clip.name)) throw new Error('already on your board');
+        const res = await this._fetch(clip.url);
         if (!res.ok) throw new Error('download failed: ' + res.status);
         const bytes = new Uint8Array(await res.arrayBuffer());
         if (bytes.length > MAX_CLIP_BYTES) throw new Error('larger than 1 MB');
         if (await sha256Hex(bytes) !== clip.sha256) throw new Error('the file does not match its recorded hash');
         const buf = await this.decode(bytes, voice);
         if (buf.duration * 1000 > MAX_CLIP_MS + 50) throw new Error('longer than ' + MAX_CLIP_MS / 1000 + ' s');
-        this.buffers.set(clip.sha256, buf);
+        this._remember(clip.sha256, buf);
         added.push(clip);
       } catch (e) { skipped.push({ name: clip.name, reason: e.message }); }
     }
