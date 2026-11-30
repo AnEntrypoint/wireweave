@@ -1,6 +1,6 @@
 # Soundboard and radio event schema (v1)
 
-All events are kind 30078 (replaceable per pubkey and d). `serverId` is the server id as used in `zellous-roles:<serverId>`; `roomId` is `deriveRoomId(serverId, channelName)`.
+All events are kind 30078 (replaceable per pubkey and d). `serverId` is the server id as used in `zellous-roles:<serverId>`; `roomId` is `deriveRoomId(serverId, channelName)` (the string `zellous` plus 16 hex characters, one per voice channel, so a radio event is per channel).
 
 | d tag | signer | content |
 |---|---|---|

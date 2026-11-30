@@ -676,9 +676,15 @@ export class RelayPool extends EventTarget {
 
   subscribe(subId, filters, onEvent, onEose) {
     subId = safeSubId(subId);
+    const previous = this.subs.get(subId);
+    const changed = !!previous && JSON.stringify(previous.filters) !== JSON.stringify(filters);
     this.subs.set(subId, { filters, onEvent, onEose, seen: new Set() });
     for (const [url, relay] of this.relays) {
       relay.blocked.delete(subId);
+      if (changed && relay.ws?.readyState === 1 && relay.subIds.has(subId)) {
+        relay.ws.send(JSON.stringify(['CLOSE', subId]));
+        relay.subIds.delete(subId);
+      }
       this._sendReq(url, relay, subId);
     }
     return subId;
