@@ -1,6 +1,7 @@
 import { registerProtocol } from './registry.js';
 import { dtag, replaceableTs } from '../dtag.js';
 import { deriveRoomId } from '../voice-room-id.js';
+import { parseGuestsContent, parseEdge, createGuestStore, GUEST_EDGE_KIND, guestsDtag } from '../voice-guests-schema.js';
 import { parsePlayEvent, buildPlayContent, normalizeRadio, buildRadioContent, roleRank, createPlayLimiter } from '../soundboard-schema.js';
 
 export const VOICE_ROOMS_KIND = 30078;
@@ -8,9 +9,11 @@ export const OCCUPANT_FRESH_MS = 20000;
 export const SOUND_FRESH_MS = 6000;
 export const SPEAKING_FRESH_MS = 6000;
 const SWEEP_MS = 5000;
+const EDGE_SUB = 'edges-';
 const PRESENCE_PREFIX = 'zellous-voice:';
 const SOUND_PREFIX = dtag('sound', '');
 const RADIO_PREFIX = dtag('radio', '');
+const GUESTS_PREFIX = dtag('voice-guests', '');
 
 export const createVoiceRooms = ({ relayPool, auth, roles = null, now = () => Date.now() }) => {
   const listeners = new Set();
@@ -24,14 +27,14 @@ export const createVoiceRooms = ({ relayPool, auth, roles = null, now = () => Da
 
   const notify = (type, detail) => listeners.forEach((fn) => fn(type, detail));
   const roomOf = (roomId) => rooms.get(roomId) || null;
-  const stateOf = (room) => { if (!room.occupants) { room.occupants = new Map(); room.radio = { on: false, url: '', name: '', volume: 1, by: null, at: 0 }; room.limiter = createPlayLimiter(); } return room; };
+  const stateOf = (room) => { if (!room.occupants) { room.occupants = new Map(); room.radio = { on: false, url: '', name: '', volume: 1, by: null, at: 0 }; room.limiter = createPlayLimiter(); room.guests = createGuestStore(); room.guestTimer = null; room.guestsPending = null; } return room; };
 
   const fresh = (o) => !o.left && now() - o.ts < OCCUPANT_FRESH_MS;
 
   const ingestPresence = (room, event, data) => {
     const prev = room.occupants.get(event.pubkey);
     if (prev && prev.created > event.created_at) return;
-    room.occupants.set(event.pubkey, { name: String(data.name || event.pubkey.slice(0, 8)), muted: !!data.muted, speaking: data.speaking === true, ts: Number(data.ts) || event.created_at * 1000, created: event.created_at, left: data.action === 'leave' });
+    room.occupants.set(event.pubkey, { bridge: data.bridge === true, name: String(data.name || event.pubkey.slice(0, 8)), muted: !!data.muted, speaking: data.speaking === true, ts: Number(data.ts) || event.created_at * 1000, created: event.created_at, left: data.action === 'leave' });
     notify('occupants', { serverId: room.serverId, channelName: room.channelName });
   };
 
@@ -60,8 +63,38 @@ export const createVoiceRooms = ({ relayPool, auth, roles = null, now = () => Da
     if (prev.on !== next.on || prev.url !== next.url || prev.name !== next.name || prev.volume !== next.volume) notify('radio', { serverId: room.serverId, channelName: room.channelName, on: next.on });
   };
 
+  const clearGuestTimer = (room) => { if (room.guestTimer) { clearTimeout(room.guestTimer); room.guestTimer = null; } };
+  const scheduleGuests = (room) => {
+    clearGuestTimer(room);
+    const wait = room.guests.nextExpiry(now());
+    if (!wait) return;
+    room.guestTimer = setTimeout(() => { room.guestTimer = null; notify('occupants', { serverId: room.serverId, channelName: room.channelName }); scheduleGuests(room); }, wait + 20);
+  };
+
+  const ingestGuests = (room, event) => {
+    if (!mayConfigureRadio(room.serverId, event.pubkey)) { room.guestsPending = event; return; }
+    room.guestsPending = null;
+    const parsed = parseGuestsContent(event.content);
+    if (!parsed) return;
+    if (!room.guests.setRoster(event, parsed, now())) return;
+    notify('occupants', { serverId: room.serverId, channelName: room.channelName });
+    scheduleGuests(room);
+  };
+
+  const ingestEdge = (event) => {
+    const edge = parseEdge(event);
+    if (!edge) return;
+    const room = roomOf(edge.roomId);
+    if (!room || !room.guests) return;
+    if (!mayConfigureRadio(room.serverId, event.pubkey) || room.guests.signer() !== event.pubkey) return;
+    if (!room.guests.applyEdge(edge, now())) return;
+    notify('occupants', { serverId: room.serverId, channelName: room.channelName });
+    scheduleGuests(room);
+  };
+
   if (roles) roles.addEventListener('updated', () => {
     for (const room of rooms.values()) {
+      if (room.guestsPending) ingestGuests(room, room.guestsPending);
       const pending = room.radioPending;
       if (!pending) continue;
       let data; try { data = JSON.parse(pending.content); } catch { room.radioPending = null; continue; }
@@ -76,6 +109,7 @@ export const createVoiceRooms = ({ relayPool, auth, roles = null, now = () => Da
     if (d.startsWith(PRESENCE_PREFIX)) { roomId = d.slice(PRESENCE_PREFIX.length); handler = ingestPresence; }
     else if (d.startsWith(SOUND_PREFIX)) { roomId = d.slice(SOUND_PREFIX.length); handler = ingestSound; }
     else if (d.startsWith(RADIO_PREFIX)) { roomId = d.slice(RADIO_PREFIX.length); handler = ingestRadio; }
+    else if (d.startsWith(GUESTS_PREFIX)) { const gr = roomOf(d.slice(GUESTS_PREFIX.length)); if (gr) ingestGuests(stateOf(gr), event); return; }
     const room = roomId && roomOf(roomId);
     if (!room) return;
     let data;
@@ -114,13 +148,14 @@ export const createVoiceRooms = ({ relayPool, auth, roles = null, now = () => Da
       const ids = await Promise.all(names.map((name) => roomIdFor(serverId, name)));
       const current = watches.get(serverId);
       if (current && current.key === key) return;
-      if (current) for (const id of current.roomIds) if (!ids.includes(id)) rooms.delete(id);
+      if (current) for (const id of current.roomIds) if (!ids.includes(id)) { const gone = rooms.get(id); if (gone) clearGuestTimer(gone); rooms.delete(id); }
       const subId = 'voice-rooms-' + String(serverId).slice(0, 40);
       watches.set(serverId, { serverId, key, roomIds: ids, subId });
       ids.forEach((id, i) => { const kept = rooms.get(id); if (kept) kept.channelName = names[i]; else rooms.set(id, stateOf({ serverId, channelName: names[i], roomId: id })); });
-      if (!ids.length) { relayPool.unsubscribe(subId); watches.delete(serverId); stopSweeperIfIdle(); return; }
-      const d = ids.flatMap((id) => [PRESENCE_PREFIX + id, dtag('sound', id), dtag('radio', id)]);
+      if (!ids.length) { relayPool.unsubscribe(subId); relayPool.unsubscribe(EDGE_SUB + subId); watches.delete(serverId); stopSweeperIfIdle(); return; }
+      const d = ids.flatMap((id) => [PRESENCE_PREFIX + id, dtag('sound', id), dtag('radio', id), guestsDtag(id)]);
       relayPool.subscribe(subId, [{ kinds: [VOICE_ROOMS_KIND], '#d': d, limit: 200 }], onEvent);
+      relayPool.subscribe(EDGE_SUB + subId, [{ kinds: [GUEST_EDGE_KIND], '#r': ids }], ingestEdge);
       ensureSweeper();
       notify('occupants', { serverId, channelName: null });
     },
@@ -128,14 +163,26 @@ export const createVoiceRooms = ({ relayPool, auth, roles = null, now = () => Da
       const w = watches.get(serverId);
       if (!w) return;
       relayPool.unsubscribe(w.subId);
-      for (const id of w.roomIds) rooms.delete(id);
+      relayPool.unsubscribe(EDGE_SUB + w.subId);
+      for (const id of w.roomIds) { const gone = rooms.get(id); if (gone) clearGuestTimer(gone); rooms.delete(id); }
       watches.delete(serverId);
       stopSweeperIfIdle();
     },
     occupants(serverId, channelName) {
       const room = findRoom(serverId, channelName);
       if (!room) return [];
-      return [...room.occupants].filter(([, o]) => fresh(o)).map(([pubkey, o]) => ({ pubkey, name: o.name, muted: o.muted, speaking: !!o.speaking && !o.muted && now() - o.ts < SPEAKING_FRESH_MS, self: pubkey === auth.pubkey })).sort((a, b) => a.pubkey < b.pubkey ? -1 : 1);
+      return [...room.occupants].filter(([, o]) => fresh(o)).map(([pubkey, o]) => ({ pubkey, bridge: !!o.bridge, name: o.name, muted: o.muted, speaking: !!o.speaking && !o.muted && now() - o.ts < SPEAKING_FRESH_MS, self: pubkey === auth.pubkey })).sort((a, b) => a.pubkey < b.pubkey ? -1 : 1);
+    },
+    guests(serverId, channelName) {
+      const room = findRoom(serverId, channelName);
+      return room ? room.guests.view(now()) : [];
+    },
+    bridgeKeys(serverId, channelName) {
+      const room = findRoom(serverId, channelName);
+      if (!room || !room.guests.view(now()).length) return [];
+      const keys = new Set([...room.occupants].filter(([, o]) => o.bridge && fresh(o)).map(([pk]) => pk));
+      if (room.guests.signer()) keys.add(room.guests.signer());
+      return [...keys];
     },
     radioOn(serverId, channelName) {
       const room = findRoom(serverId, channelName);
