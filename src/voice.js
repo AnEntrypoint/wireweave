@@ -604,7 +604,7 @@ export class VoiceSession extends EventTarget {
 
   audioContext() { return this._ensureAudioCtx(); }
 
-  playClip(buffer) { return playClip(this, buffer); }
+  playClip(buffer, gain) { return playClip(this, buffer, gain); }
 
   clipsPlaying() { return this._clipBus ? this._clipBus.playing : 0; }
 

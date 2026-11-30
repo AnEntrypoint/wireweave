@@ -1,13 +1,12 @@
 import { registerProtocol } from './registry.js';
 import { dtag, replaceableTs } from '../dtag.js';
 import { deriveRoomId } from '../voice-room-id.js';
-import { parsePlayEvent, buildPlayContent, normalizeRadio, buildRadioContent, roleRank } from '../soundboard-schema.js';
+import { parsePlayEvent, buildPlayContent, normalizeRadio, buildRadioContent, roleRank, createPlayLimiter } from '../soundboard-schema.js';
 
 export const VOICE_ROOMS_KIND = 30078;
 export const OCCUPANT_FRESH_MS = 20000;
 export const SOUND_FRESH_MS = 6000;
 export const SPEAKING_FRESH_MS = 6000;
-export const SOUND_COOLDOWN_MS = 2500;
 const SWEEP_MS = 5000;
 const PRESENCE_PREFIX = 'zellous-voice:';
 const SOUND_PREFIX = dtag('sound', '');
@@ -18,7 +17,6 @@ export const createVoiceRooms = ({ relayPool, auth, roles = null, now = () => Da
   const watches = new Map();
   const rooms = new Map();
   const seen = new Set();
-  let lastSoundAt = 0;
   let sweeper = null;
   const counts = new Map();
   const COUNT_SUB = 'voice-counts';
@@ -26,7 +24,7 @@ export const createVoiceRooms = ({ relayPool, auth, roles = null, now = () => Da
 
   const notify = (type, detail) => listeners.forEach((fn) => fn(type, detail));
   const roomOf = (roomId) => rooms.get(roomId) || null;
-  const stateOf = (room) => { if (!room.occupants) { room.occupants = new Map(); room.radio = { on: false, url: '', name: '', volume: 1, by: null, at: 0 }; } return room; };
+  const stateOf = (room) => { if (!room.occupants) { room.occupants = new Map(); room.radio = { on: false, url: '', name: '', volume: 1, by: null, at: 0 }; room.limiter = createPlayLimiter(); } return room; };
 
   const fresh = (o) => !o.left && now() - o.ts < OCCUPANT_FRESH_MS;
 
@@ -44,7 +42,9 @@ export const createVoiceRooms = ({ relayPool, auth, roles = null, now = () => Da
     if (now() - event.created_at * 1000 > SOUND_FRESH_MS) return;
     const play = parsePlayEvent(event);
     if (!play) return;
-    notify('sound', { serverId: room.serverId, channelName: room.channelName, soundId: play.id, author: play.author, sha: play.sha, play, by: event.pubkey, at: play.at, self: event.pubkey === auth.pubkey });
+    const verdict = room.limiter.admit(event.pubkey, play.at);
+    if (!verdict.ok) { notify('sound-dropped', { eventId: event.id, serverId: room.serverId, channelName: room.channelName, play, by: event.pubkey, reason: verdict.reason, self: event.pubkey === auth.pubkey }); return; }
+    notify('sound', { eventId: event.id, serverId: room.serverId, channelName: room.channelName, soundId: play.id, author: play.author, sha: play.sha, play, by: event.pubkey, at: play.at, self: event.pubkey === auth.pubkey });
   };
 
   const mayConfigureRadio = (serverId, pubkey) => !!roles && roleRank(roles.getRole(serverId, pubkey)) >= 3;
@@ -142,12 +142,16 @@ export const createVoiceRooms = ({ relayPool, auth, roles = null, now = () => Da
       if (!room || !room.radio.on) return false;
       return [...room.occupants.values()].some(fresh);
     },
-    cooldownLeftMs() { return Math.max(0, lastSoundAt + SOUND_COOLDOWN_MS - now()); },
+    playGate(serverId, channelName) {
+      const room = findRoom(serverId, channelName);
+      if (!room) return { ok: true, waitMs: 0 };
+      return room.limiter.check(auth.pubkey, now());
+    },
     async playSound(serverId, channelName, { id, author, sha }) {
-      if (now() < lastSoundAt + SOUND_COOLDOWN_MS) return false;
-      lastSoundAt = now();
+      const gate = this.playGate(serverId, channelName);
+      if (!gate.ok) return gate;
       await publish(dtag('sound', await roomIdFor(serverId, channelName)), buildPlayContent({ id, author, sha }), [['s', serverId]]);
-      return true;
+      return { ok: true, waitMs: 0 };
     },
     radioConfig(serverId, channelName) {
       const room = findRoom(serverId, channelName);

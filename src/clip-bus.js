@@ -23,14 +23,17 @@ export const createClipBus = (ctx, { micTrack = null, monitor = true } = {}) => 
     stream: dest.stream,
     get track() { return dest.stream.getAudioTracks()[0] || null; },
     get playing() { return active.size; },
-    play(buffer, { onEnded } = {}) {
+    play(buffer, { onEnded, gain = 1 } = {}) {
       if (disposed) return false;
       if (active.size >= MAX_CONCURRENT) return false;
       const src = ctx.createBufferSource();
       src.buffer = buffer;
-      src.connect(clipGain);
+      const level = ctx.createGain();
+      level.gain.value = Math.min(1, Math.max(0, gain));
+      src.connect(level);
+      level.connect(clipGain);
       active.add(src);
-      src.onended = () => { active.delete(src); try { src.disconnect(); } catch {} if (onEnded) onEnded(); };
+      src.onended = () => { active.delete(src); try { src.disconnect(); level.disconnect(); } catch {} if (onEnded) onEnded(); };
       src.start();
       return true;
     },

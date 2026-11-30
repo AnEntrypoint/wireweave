@@ -16,3 +16,10 @@ Built-in clips use author `builtin`, id `airhorn`, `rimshot`, `applause`, `crick
 A play is valid for a receiver when the clip `author:id` exists on the merged board (or is built-in), its sha matches the play event's `sha`, it is not hidden by an owner/admin hide list, and `player` passes the clip's allow rule using the receiver's view of `zellous-roles:<serverId>`. The sender runs the same check before publishing.
 
 Radio: `url` is the stream address (empty when unset), `volume` is 0..1, `name` is the station label. A radio event whose signer is not the owner or an admin of `serverId` is ignored. Play audio reaches the voice mix as the player's own outgoing audio track.
+
+## Additions (v1, backward compatible)
+
+- Clip field `volume` (0.05..1, default 1 when absent): the sender applies it as gain when the clip enters the voice mix. Reason: per-clip level without re-uploading.
+- Mute list: kind 30078, d=`zellous-soundboard-mute:<serverId>`, content `{v:1, muted:["<pubkey>", ...]}`. Signers with moderator rank or above count, and only for targets of lower rank than the signer. A muted member's plays are refused on send and ignored on receive (the bridge should ignore them too). Reason: moderators need to stop one member's plays without removing their clips.
+- Rate limits (constants in `soundboard-schema.js`, same on send and receive): one play per sender per 2500 ms (receivers allow 1000 ms of timestamp slack, so a gap under 1500 ms is refused) and at most 6 accepted plays per room in any 10 s window. Reason: anti-spam. A play that fails either rule is not shown and not honoured; the audio still travels on the sender's track, so the bridge should drop that sender's clip audio if it enforces the rule.
+- Export file: `{format:"zellous-soundboard", v:1, clips:[{name,url,sha256,bytes,durMs,volume,allow}]}`; an import re-downloads every blob, checks the hash, size and duration, and gives every clip a new id.

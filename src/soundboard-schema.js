@@ -7,10 +7,17 @@ export const MAX_CLIP_MS = 15000;
 export const MAX_CLIPS_PER_MEMBER = 24;
 export const MAX_NAME_CHARS = 32;
 export const BUILTIN_AUTHOR = 'builtin';
+export const PLAY_COOLDOWN_MS = 2500;
+export const ROOM_WINDOW_MS = 10000;
+export const ROOM_MAX_PLAYS = 6;
+export const COOLDOWN_TOLERANCE_MS = 1000;
+export const HISTORY_MAX = 30;
+export const EXPORT_FORMAT = 'zellous-soundboard';
 export const ALLOW_KEYWORDS = ['all', 'mods', 'admins'];
 
 export const boardDtag = (serverId) => dtag('soundboard', serverId);
 export const hideDtag = (serverId) => dtag('soundboard-hide', serverId);
+export const muteDtag = (serverId) => dtag('soundboard-mute', serverId);
 export const playDtag = (roomId) => dtag('sound', roomId);
 export const radioDtag = (roomId) => dtag('radio', roomId);
 
@@ -33,6 +40,8 @@ export const cleanName = (name) => String(name == null ? '' : name).replace(/[\u
 
 export const validUrl = (url) => { try { const u = new URL(url); return u.protocol === 'https:' || u.protocol === 'http:'; } catch { return false; } };
 
+export const normalizeVolume = (v) => { const n = Number(v); return v == null || !Number.isFinite(n) ? 1 : Math.min(1, Math.max(0.05, Math.round(n * 100) / 100)); };
+
 export const normalizeClip = (raw) => {
   if (!raw || typeof raw !== 'object') return null;
   const id = typeof raw.id === 'string' && /^[A-Za-z0-9_-]{1,40}$/.test(raw.id) ? raw.id : null;
@@ -41,7 +50,7 @@ export const normalizeClip = (raw) => {
   const durMs = Number(raw.durMs);
   if (!id || !name || !validUrl(raw.url) || !isHex(raw.sha256, 64)) return null;
   if (!(bytes > 0 && bytes <= MAX_CLIP_BYTES) || !(durMs > 0 && durMs <= MAX_CLIP_MS)) return null;
-  return { id, name, url: raw.url, sha256: raw.sha256, bytes: Math.floor(bytes), durMs: Math.floor(durMs), order: Number.isFinite(Number(raw.order)) ? Number(raw.order) : 0, allow: normalizeAllow(raw.allow) };
+  return { id, name, url: raw.url, sha256: raw.sha256, bytes: Math.floor(bytes), durMs: Math.floor(durMs), volume: normalizeVolume(raw.volume), order: Number.isFinite(Number(raw.order)) ? Number(raw.order) : 0, allow: normalizeAllow(raw.allow) };
 };
 
 export const parseBoardEvent = (event) => {
@@ -61,7 +70,7 @@ export const parseBoardEvent = (event) => {
   return { author: event.pubkey, created: event.created_at, clips };
 };
 
-export const buildBoardContent = (clips) => JSON.stringify({ v: SCHEMA_VERSION, clips: clips.map((c, i) => ({ id: c.id, name: cleanName(c.name), url: c.url, sha256: c.sha256, bytes: c.bytes, durMs: c.durMs, order: i, allow: normalizeAllow(c.allow) })) });
+export const buildBoardContent = (clips) => JSON.stringify({ v: SCHEMA_VERSION, clips: clips.map((c, i) => ({ id: c.id, name: cleanName(c.name), url: c.url, sha256: c.sha256, bytes: c.bytes, durMs: c.durMs, volume: normalizeVolume(c.volume), order: i, allow: normalizeAllow(c.allow) })) });
 
 export const parseHideEvent = (event) => {
   let data;
@@ -106,3 +115,38 @@ export const mayPlay = ({ allow, author, player, roleOfPlayer }) => {
 };
 
 export const mayEditBoard = ({ eventPubkey, author }) => eventPubkey === author;
+
+export const parseMuteEvent = (event) => {
+  let data;
+  try { data = JSON.parse(event.content); } catch { return null; }
+  if (!data || !Array.isArray(data.muted)) return null;
+  return { signer: event.pubkey, created: event.created_at, muted: data.muted.filter(isPubkey).slice(0, 200) };
+};
+
+export const buildMuteContent = (pubkeys) => JSON.stringify({ v: SCHEMA_VERSION, muted: [...new Set(pubkeys)] });
+
+export const createPlayLimiter = () => {
+  const lastBy = new Map();
+  let recent = [];
+  const prune = (at) => { recent = recent.filter((t) => at - t < ROOM_WINDOW_MS); };
+  const verdict = (by, at, tolerance) => {
+    prune(at);
+    const last = lastBy.get(by);
+    if (last !== undefined && at - last < PLAY_COOLDOWN_MS - tolerance) return { ok: false, reason: 'cooldown', waitMs: Math.max(0, PLAY_COOLDOWN_MS - (at - last)) };
+    if (recent.length >= ROOM_MAX_PLAYS) return { ok: false, reason: 'busy', waitMs: Math.max(0, ROOM_WINDOW_MS - (at - recent[0])) };
+    return { ok: true, waitMs: 0 };
+  };
+  return {
+    check: (by, at) => verdict(by, at, 0),
+    admit: (by, at) => { const v = verdict(by, at, COOLDOWN_TOLERANCE_MS); if (v.ok) { lastBy.set(by, at); recent.push(at); } return v; },
+  };
+};
+
+export const buildExport = (clips) => JSON.stringify({ format: EXPORT_FORMAT, v: SCHEMA_VERSION, clips: clips.map((c) => ({ name: c.name, url: c.url, sha256: c.sha256, bytes: c.bytes, durMs: c.durMs, volume: normalizeVolume(c.volume), allow: normalizeAllow(c.allow) })) }, null, 2);
+
+export const parseExport = (text) => {
+  let data;
+  try { data = JSON.parse(text); } catch { throw new Error('that file is not a soundboard export (not JSON)'); }
+  if (!data || data.format !== EXPORT_FORMAT || !Array.isArray(data.clips)) throw new Error('that file is not a zellous soundboard export');
+  return data.clips;
+};
