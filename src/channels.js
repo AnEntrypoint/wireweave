@@ -1,4 +1,5 @@
 import { dtag, replaceableTs } from './dtag.js';
+import { normalizeChannelData } from './channels-normalize.js';
 
 const CHANNELS_EOSE_WAIT_MS = 4000;
 
@@ -46,8 +47,9 @@ export class Channels extends EventTarget {
         try {
           const data = JSON.parse(event.content);
           if (!data || typeof data !== 'object' || !Array.isArray(data.channels) || !Array.isArray(data.categories)) return;
-          this.channels = data.channels;
-          this.categories = data.categories;
+          const norm = normalizeChannelData(data);
+          this.channels = norm.channels;
+          this.categories = norm.categories;
           this.loaded = true;
           this._remember();
           this._emit('updated', { channels: this.channels, categories: this.categories });
