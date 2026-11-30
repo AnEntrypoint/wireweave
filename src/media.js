@@ -80,11 +80,12 @@ export class Media {
     throw new Error('upload failed: ' + errors.join('; '));
   }
 
-  async download(url, { onProgress = null } = {}) {
+  async download(url, { onProgress = null, maxBytes = 0 } = {}) {
     const res = await fetch(url);
     if (!res.ok) throw new Error('download failed: ' + res.status);
     const total = Number(res.headers.get('content-length')) || 0;
-    if (!onProgress || !res.body?.getReader) {
+    if (maxBytes && total > maxBytes) throw new Error('the file is ' + mb(total) + ' MB, over the ' + mb(maxBytes) + ' MB limit');
+    if (!maxBytes && (!onProgress || !res.body?.getReader)) {
       const buf = await res.arrayBuffer();
       return { bytes: new Uint8Array(buf), type: res.headers.get('content-type') || '', size: buf.byteLength };
     }
@@ -96,7 +97,8 @@ export class Media {
       if (done) break;
       chunks.push(value);
       received += value.length;
-      onProgress({ received, total });
+      if (maxBytes && received > maxBytes) { reader.cancel(); throw new Error('the file is over the ' + mb(maxBytes) + ' MB limit'); }
+      if (onProgress) onProgress({ received, total });
     }
     const out = new Uint8Array(received);
     let off = 0;

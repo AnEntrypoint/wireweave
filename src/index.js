@@ -5,6 +5,7 @@ export { createFSM } from './fsm.js';
 export { VoiceSession, createVoiceSession } from './voice.js';
 export * as soundboardSchema from './soundboard-schema.js';
 export * as voiceGuestsSchema from './voice-guests-schema.js';
+export * as dmFile from './dm-file.js';
 export { Soundboard, createSoundboard } from './soundboard.js';
 export { createClipBus } from './clip-bus.js';
 export { builtinClips, pcmToWav } from './soundboard-builtin.js';
