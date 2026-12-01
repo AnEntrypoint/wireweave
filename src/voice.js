@@ -1,4 +1,6 @@
 import { replaceableTs } from './dtag.js';
+import { createRnnoiseNode } from './rnnoise-node.js';
+import { VOICE_SETTINGS, BY_KEY, voiceDefaults, clampSetting, opusFmtp, RENEGOTIATE_KEYS } from './voice-settings.js';
 import { buildClipBus, disposeClipBus, outStream, playClip, clipReadiness } from './voice-clips.js';
 import { createStreamTap } from './vad/stream-tap.js';
 import { deriveRoomId } from './voice-room-id.js';
@@ -58,7 +60,7 @@ export class VoiceSession extends EventTarget {
     fsm, xstate, relayPool, auth, mediaDevices, bans = null, serverId = '',
     onAudioTrack = null, onVideoTrack = null, createPeerConnection = defaultCreatePeerConnection,
     pttMode = true, micSensitivity = SPEAKER_ACTIVE_RMS, noiseSuppression = true,
-    echoCancellation = true, autoGainControl = true, audioQuality = DEFAULT_AUDIO_QUALITY, dtx = true, fec = true,
+    echoCancellation = true, autoGainControl = true, audioQuality = DEFAULT_AUDIO_QUALITY, dtx = false, fec = true, audioSettings = null,
     forceRelay = false, createClipVad = null, stableRelay = false, bridge = false
   }) {
     super();
@@ -86,10 +88,13 @@ export class VoiceSession extends EventTarget {
     this.autoGainControl = !!autoGainControl;
     this.deviceId = null;
 
+    this.audioSettings = voiceDefaults();
     this.setAudioQuality(audioQuality);
     this.dtx = !!dtx;
 
     this.fec = !!fec;
+    this.audioSettings.dtx = this.dtx; this.audioSettings.fec = this.fec;
+    if (audioSettings) this.setAudioSettings(audioSettings);
 
     this.forceRelay = !!forceRelay;
     this.stableRelay = !!stableRelay;
@@ -125,10 +130,66 @@ export class VoiceSession extends EventTarget {
   setPttMode(on) { this.pttMode = !!on; }
 
   setAudioQuality(tier) {
-    const kbps = OPUS_BITRATE_LADDER[tier];
-    this.audioQuality = kbps ? tier : DEFAULT_AUDIO_QUALITY;
-    this._targetBitrate = kbps || OPUS_BITRATE_LADDER[DEFAULT_AUDIO_QUALITY];
-    for (const [, peer] of this.peers) if (peer.pc) this._applyAudioHints(peer.pc);
+    const bps = OPUS_BITRATE_LADDER[tier];
+    this.audioQuality = bps ? tier : DEFAULT_AUDIO_QUALITY;
+    this.setAudioSettings({ bitrateKbps: Math.round((bps || OPUS_BITRATE_LADDER[DEFAULT_AUDIO_QUALITY]) / 1000) });
+  }
+
+  setAudioSettings(patch = {}) {
+    const prev = this.audioSettings;
+    const next = { ...prev };
+    const changed = new Set();
+    for (const k of Object.keys(patch || {})) {
+      if (!BY_KEY[k]) continue;
+      const v = clampSetting(k, patch[k]);
+      if (v !== prev[k]) { next[k] = v; changed.add(k); }
+    }
+    this.audioSettings = next;
+    this._targetBitrate = next.bitrateKbps * 1000;
+    this.dtx = next.dtx; this.fec = next.fec;
+    this.echoCancellation = next.echoCancellation; this.noiseSuppression = next.noiseSuppression === 'browser'; this.autoGainControl = next.autoGain;
+    if (changed.has('noiseSuppression') && this._clipBus) this._applyDenoiser();
+    if (!changed.size) return [];
+    if (changed.has('bitrateKbps') || changed.has('jitterBufferMs')) for (const [, peer] of this.peers) if (peer.pc) this._applyAudioHints(peer.pc);
+    if (changed.has('jitterBufferMs')) this._applyPlayoutAll();
+    if (changed.has('echoCancellation') || changed.has('noiseSuppression') || changed.has('autoGain')) this._applyLiveConstraints();
+    if (changed.has('inputGain') && this._clipBus) this._clipBus.setMicGain(next.inputGain);
+    if ([...changed].some((k) => RENEGOTIATE_KEYS.includes(k) && BY_KEY[k].apply === 'renegotiate')) for (const [pk, peer] of this.peers) if (peer.pc) this._renegotiate(pk, peer);
+    this._emit('audio-settings', { changed: [...changed], settings: next });
+    return [...changed];
+  }
+
+  setDenoiserLoader(loader) { this._denoiserLoader = loader; if (this._clipBus) this._applyDenoiser(); }
+
+  async _applyDenoiser() {
+    const bus = this._clipBus; if (!bus) return;
+    const want = this.audioSettings.noiseSuppression === 'rnnoise';
+    const token = (this._denoiserToken = (this._denoiserToken || 0) + 1);
+    if (!want) { bus.setMicProcessor(null); return; }
+    if (!this._denoiserLoader) { this._emit('media-warning', { message: 'RNNoise is not available in this build' }); return; }
+    if (this._clipBusCtx.sampleRate !== 48000) { this._emit('media-warning', { message: 'RNNoise needs a 48 kHz capture rate; choose 48 kHz and rejoin' }); return; }
+    try {
+      const node = await createRnnoiseNode(this._clipBusCtx, this._denoiserLoader, this.audioSettings.channelMode === 'stereo' ? 2 : 1);
+      if (token !== this._denoiserToken || this._clipBus !== bus) { if (node) node.dispose(); return; }
+      bus.setMicProcessor(node);
+    } catch (e) { this._emit('media-warning', { message: 'RNNoise could not start: ' + (e && e.message) }); }
+  }
+
+  _applyPlayoutHints(receiver) {
+    if (!receiver) return;
+    const ms = this.audioSettings.jitterBufferMs;
+    try { receiver.playoutDelayHint = ms / 1000; } catch {}
+    try { receiver.jitterBufferTarget = ms; } catch {}
+  }
+
+  _applyPlayoutAll() {
+    for (const [, peer] of this.peers) if (peer.pc) peer.pc.getReceivers().forEach((r) => { if (r.track && r.track.kind === 'audio') this._applyPlayoutHints(r); });
+  }
+
+  _applyLiveConstraints() {
+    const c = { echoCancellation: this.echoCancellation, noiseSuppression: this.noiseSuppression, autoGainControl: this.autoGainControl };
+    const tracks = this.localStream ? this.localStream.getAudioTracks() : [];
+    for (const t of tracks) t.applyConstraints(c).catch((e) => this._emit('media-warning', { message: 'could not change microphone processing: ' + (e && e.message) }));
   }
 
   setDtx(on) { this.dtx = !!on; }
@@ -164,6 +225,7 @@ export class VoiceSession extends EventTarget {
       try {
         stream = await this.md.getUserMedia({ audio: {
           echoCancellation: this.echoCancellation, noiseSuppression: this.noiseSuppression, autoGainControl: this.autoGainControl,
+          sampleRate: { ideal: this.audioSettings.sampleRate }, channelCount: { ideal: this.audioSettings.channelMode === 'stereo' ? 2 : 1 },
           ...(this.deviceId ? { deviceId: { exact: this.deviceId } } : {})
         } });
       } catch (mediaErr) {
@@ -331,7 +393,8 @@ export class VoiceSession extends EventTarget {
     if (this._actx && this._actx.state !== 'closed') return this._actx;
     const Ctx = (typeof AudioContext !== 'undefined') ? AudioContext : (typeof webkitAudioContext !== 'undefined') ? webkitAudioContext : null;
     if (!Ctx) return null;
-    this._actx = new Ctx();
+    const hint = { interactive: 'interactive', balanced: 'balanced', playback: 'playback' }[this.audioSettings.playbackQuality] || 'balanced';
+    try { this._actx = new Ctx({ sampleRate: this.audioSettings.sampleRate, latencyHint: hint }); } catch { this._actx = new Ctx(); }
     this._activeAnalyzers = new Map();
     this._mixedDest = this._actx.createMediaStreamDestination();
     this._mixedGain = this._actx.createGain();
@@ -835,7 +898,7 @@ export class VoiceSession extends EventTarget {
       this._attachAnalyzer(peerPubkey, stream);
       this._sfuRelayAll();
       this._emit('remote-stream', { peerPubkey, stream });
-      try { ev.receiver.playoutDelayHint = 0.02; } catch {}
+      this._applyPlayoutHints(ev.receiver);
       ev.track.onended = () => { if (peer.fsm.getSnapshot().matches('connected')) this._doIceRestart(peer, peerPubkey, fsmActor); };
       if (!peer._stallInterval) peer._stallInterval = setInterval(() => this._checkStall(peer, peerPubkey, fsmActor), STALL_CHECK);
     };
@@ -911,21 +974,22 @@ export class VoiceSession extends EventTarget {
 
   _mungeDtx(sdp) {
     if (!sdp) return sdp;
-    const lines = sdp.split('\r\n');
+    const lines = sdp.split('\r\n').filter((line) => !/^a=ptime:/.test(line));
     const opusPts = new Set();
     for (const line of lines) {
       const m = /^a=rtpmap:(\d+)\s+opus\//i.exec(line);
       if (m) opusPts.add(m[1]);
     }
     if (!opusPts.size) return sdp;
-    const out = lines.map(line => {
+    const want = opusFmtp(this.audioSettings);
+    const out = [];
+    for (const line of lines) {
       const m = /^a=fmtp:(\d+)\s+(.*)$/.exec(line);
-      if (!m || !opusPts.has(m[1])) return line;
-      const params = m[2].split(';').map(p => p.trim()).filter(p => p && !/^usedtx=/i.test(p) && !/^useinbandfec=/i.test(p));
-      if (this.dtx) params.push('usedtx=1');
-      if (this.fec) params.push('useinbandfec=1');
-      return 'a=fmtp:' + m[1] + ' ' + params.join(';');
-    });
+      if (!m || !opusPts.has(m[1])) { out.push(line); continue; }
+      const params = m[2].split(';').map(p => p.trim()).filter(p => p && !Object.keys(want).some((k) => p.toLowerCase().startsWith(k + '=')));
+      for (const [k, v] of Object.entries(want)) params.push(k + '=' + v);
+      out.push('a=fmtp:' + m[1] + ' ' + params.join(';'), 'a=ptime:' + this.audioSettings.frameMs);
+    }
     return out.join('\r\n');
   }
 
@@ -940,7 +1004,7 @@ export class VoiceSession extends EventTarget {
         p.encodings[0].priority = 'high';
         s.setParameters(p).catch(() => {});
       });
-      pc.getReceivers().forEach(r => { if (r.track?.kind !== 'audio') return; try { r.playoutDelayHint = 0.02; } catch {} });
+      pc.getReceivers().forEach(r => { if (r.track?.kind !== 'audio') return; this._applyPlayoutHints(r); });
 
       pc.getTransceivers().forEach(t => {
         if (t.receiver?.track?.kind !== 'audio' && t.sender?.track?.kind !== 'audio') return;

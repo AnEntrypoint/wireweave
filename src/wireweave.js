@@ -1,5 +1,6 @@
 import { createRelayPool } from './relay-pool.js';
 import * as dmFile from './dm-file.js';
+import * as voiceSettings from './voice-settings.js';
 import { createAuth } from './auth.js';
 import { createFSM } from './fsm.js';
 import { createVoiceSession } from './voice.js';
@@ -161,7 +162,7 @@ export const createWireweave = ({
   };
 
   const api = {
-    dmFile, pool, auth, fsm, message, bans, roles, settings, pages, media, channels, servers, chat, reactions, mutes, unread, forum, pins, selfRoles, presence, soundboard, membership, events, polls, account, remote, modules,
+    dmFile, voiceSettings, pool, auth, fsm, message, bans, roles, settings, pages, media, channels, servers, chat, reactions, mutes, unread, forum, pins, selfRoles, presence, soundboard, membership, events, polls, account, remote, modules,
     get voice() { return voice; },
     ensureVoice,
     get dm() { return dm; },

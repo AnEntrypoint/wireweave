@@ -1,13 +1,23 @@
 const CLIP_GAIN = 0.8;
 const MAX_CONCURRENT = 3;
 
-export const createClipBus = (ctx, { micTrack = null, monitor = true } = {}) => {
+export const createClipBus = (ctx, { micTrack = null, monitor = true, micGain = 1, channels = 2 } = {}) => {
   const dest = ctx.createMediaStreamDestination();
+  dest.channelCount = channels; dest.channelCountMode = 'explicit'; dest.channelInterpretation = 'speakers';
   let micSource = null;
+  const micGainNode = ctx.createGain();
+  micGainNode.gain.value = micGain;
+  micGainNode.connect(dest);
   if (micTrack) {
     micSource = ctx.createMediaStreamSource(new MediaStream([micTrack]));
-    micSource.connect(dest);
+    micSource.connect(micGainNode);
   }
+  let micProc = null;
+  const wireMic = () => {
+    if (!micSource) return;
+    try { micSource.disconnect(); } catch {}
+    if (micProc) { micSource.connect(micProc); micProc.connect(micGainNode); } else micSource.connect(micGainNode);
+  };
   const clipGain = ctx.createGain();
   clipGain.gain.value = CLIP_GAIN;
   const limiter = ctx.createDynamicsCompressor();
@@ -38,11 +48,18 @@ export const createClipBus = (ctx, { micTrack = null, monitor = true } = {}) => 
       return true;
     },
     stopAll() { for (const s of [...active]) { try { s.stop(); } catch {} } },
+    setMicProcessor(node) {
+      if (micProc) { try { micProc.disconnect(); if (micProc.dispose) micProc.dispose(); } catch {} }
+      micProc = node || null;
+      wireMic();
+    },
+    get micProcessor() { return micProc; },
+    setMicGain(g) { micGainNode.gain.value = Math.max(0, Number(g) || 0); },
     setMonitor(on) { if (monitorGain) monitorGain.gain.value = on ? 0.6 : 0; },
     dispose() {
       disposed = true;
       this.stopAll();
-      try { if (micSource) micSource.disconnect(); clipGain.disconnect(); limiter.disconnect(); if (monitorGain) monitorGain.disconnect(); } catch {}
+      try { if (micProc) { micProc.disconnect(); if (micProc.dispose) micProc.dispose(); } micGainNode.disconnect(); if (micSource) micSource.disconnect(); clipGain.disconnect(); limiter.disconnect(); if (monitorGain) monitorGain.disconnect(); } catch {}
       dest.stream.getTracks().forEach((t) => t.stop());
     },
   };
