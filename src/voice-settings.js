@@ -11,6 +11,9 @@ export const VOICE_SETTINGS = [
   S('dtx', 'Capture', 'Discontinuous transmission', 'toggle', false, { help: 'Stops sending during silence. Off keeps the stream continuous, which sounds better on music and breaths.', apply: 'renegotiate' }),
   S('cbr', 'Capture', 'Constant bitrate', 'toggle', false, { help: 'Send exactly the chosen bitrate instead of letting Opus use less on easy audio.', apply: 'renegotiate' }),
   S('frameMs', 'Capture', 'Packet length', 'select', 20, { options: [[10, '10 ms'], [20, '20 ms'], [40, '40 ms'], [60, '60 ms']], help: 'Audio per packet. Shorter is lower latency, longer is slightly more efficient.', apply: 'renegotiate' }),
+  S('hubBitrateKbps', 'Hub', 'Hub encode bitrate', 'range', 128, { min: 8, max: 510, step: 1, unit: 'kbps', help: 'Applies only while you are the room hub: the bitrate the hub re-encodes everyone else at, which is the ceiling the room hears. An admin policy for the room overrides it.', apply: 'renegotiate' }),
+  S('hubStereo', 'Hub', 'Hub stereo', 'toggle', true, { help: 'Applies only while you are the hub. Stereo keeps stereo sources (soundboard, stereo microphones) in stereo; off sends the room mono.', apply: 'renegotiate' }),
+  S('hubFec', 'Hub', 'Hub forward error correction', 'toggle', true, { help: 'Applies only while you are the hub. In-band FEC on the relayed streams, whatever each listener asks for.', apply: 'renegotiate' }),
   S('echoCancellation', 'Processing', 'Echo cancellation', 'toggle', true, { help: 'Browser echo canceller on the live microphone track.' }),
   S('noiseSuppression', 'Processing', 'Noise suppression', 'select', 'browser', { options: [['off', 'Off'], ['browser', 'Browser'], ['rnnoise', 'RNNoise']], help: 'Off sends the raw microphone, Browser uses the built in suppressor, RNNoise uses the neural suppressor shipped with the app.' }),
   S('autoGain', 'Processing', 'Automatic gain control', 'toggle', true, { help: 'Browser gain control on the live microphone track.' }),
@@ -84,3 +87,4 @@ export const opusFmtp = (s) => ({
 });
 
 export const RENEGOTIATE_KEYS = VOICE_SETTINGS.filter((s) => ['fec', 'dtx', 'cbr', 'frameMs', 'channelMode', 'sampleRate'].includes(s.key)).map((s) => s.key);
+export const HUB_KEYS = ['hubBitrateKbps', 'hubStereo', 'hubFec'];

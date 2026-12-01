@@ -1,6 +1,7 @@
 import { replaceableTs } from './dtag.js';
 import { createRnnoiseNode } from './rnnoise-node.js';
-import { VOICE_SETTINGS, BY_KEY, voiceDefaults, clampSetting, opusFmtp, RENEGOTIATE_KEYS } from './voice-settings.js';
+import { qualityDtag, normalizeQuality, buildQualityContent, mayChangeQuality, resolveHubConfig, mungeRemoteOpus } from './voice-quality.js';
+import { VOICE_SETTINGS, BY_KEY, voiceDefaults, clampSetting, opusFmtp, RENEGOTIATE_KEYS, HUB_KEYS } from './voice-settings.js';
 import { buildClipBus, disposeClipBus, outStream, playClip, clipReadiness } from './voice-clips.js';
 import { createStreamTap } from './vad/stream-tap.js';
 import { deriveRoomId } from './voice-room-id.js';
@@ -100,6 +101,7 @@ export class VoiceSession extends EventTarget {
     this.stableRelay = !!stableRelay;
     this.bridge = !!bridge;
 
+    this.roles = null; this._roomPolicy = null; this._qualityAt = 0;
     this.createClipVad = createClipVad;
     this.clipVad = null;
     this._clipTap = null;
@@ -149,6 +151,7 @@ export class VoiceSession extends EventTarget {
     this.dtx = next.dtx; this.fec = next.fec;
     this.echoCancellation = next.echoCancellation; this.noiseSuppression = next.noiseSuppression === 'browser'; this.autoGainControl = next.autoGain;
     if (changed.has('noiseSuppression') && this._clipBus) this._applyDenoiser();
+    if (HUB_KEYS.some((k) => changed.has(k))) this._hubQualityChanged();
     if (!changed.size) return [];
     if (changed.has('bitrateKbps') || changed.has('jitterBufferMs')) for (const [, peer] of this.peers) if (peer.pc) this._applyAudioHints(peer.pc);
     if (changed.has('jitterBufferMs')) this._applyPlayoutAll();
@@ -157,6 +160,68 @@ export class VoiceSession extends EventTarget {
     if ([...changed].some((k) => RENEGOTIATE_KEYS.includes(k) && BY_KEY[k].apply === 'renegotiate')) for (const [pk, peer] of this.peers) if (peer.pc) this._renegotiate(pk, peer);
     this._emit('audio-settings', { changed: [...changed], settings: next });
     return [...changed];
+  }
+
+  _isHub() { return !!this.sfu.hub && this.sfu.hub === this.auth.pubkey; }
+
+  _hubConfig() { return resolveHubConfig(this.audioSettings, this._roomPolicy || null); }
+
+  _isOwnSenderTrack(t) {
+    if (!t) return false;
+    return (this._clipBus && this._clipBus.track === t) || (this.localStream && this.localStream.getAudioTracks().includes(t)) || this._localListenTrack === t;
+  }
+
+  _mungeRemote(desc) {
+    if (!this._isHub() || !desc || !desc.sdp) return desc;
+    return { type: desc.type, sdp: mungeRemoteOpus(desc.sdp, this._hubConfig()) };
+  }
+
+  roomQuality() {
+    const own = this.audioSettings.bitrateKbps;
+    if (!this.sfu.hub) return { mode: 'direct', ownKbps: own, hub: null, effectiveKbps: own, policy: this._roomPolicy || null };
+    const self = this._isHub();
+    const cfg = self ? this._hubConfig() : ((this.sfu.seen.get(this.sfu.hub) || {}).quality || null);
+    const name = self ? this.displayName : ((this.participants.get('nostr-' + this.sfu.hub.slice(0, 12)) || {}).identity || this.sfu.hub.slice(0, 8));
+    return { mode: 'hub', hub: this.sfu.hub, self, name, bitrateKbps: cfg ? cfg.bitrateKbps : null, stereo: cfg ? cfg.stereo : null, fec: cfg ? cfg.fec : null, source: cfg ? cfg.source : null, ownKbps: own, effectiveKbps: cfg ? Math.min(own, cfg.bitrateKbps) : own, policy: this._roomPolicy || null };
+  }
+
+  _noteRoomQuality() {
+    const q = JSON.stringify(this.roomQuality());
+    if (q === this._lastRoomQuality) return;
+    this._lastRoomQuality = q;
+    this._emit('room-quality', this.roomQuality());
+  }
+
+  _hubQualityChanged() {
+    for (const [, peer] of this.peers) if (peer.pc) this._applyAudioHints(peer.pc);
+    if (this._isHub()) {
+      for (const [pk, peer] of this.peers) if (peer.pc) this._renegotiate(pk, peer);
+      this._publishPresence('heartbeat').catch(() => {});
+    }
+    this._noteRoomQuality();
+  }
+
+  _subscribeQuality() {
+    this.pool.subscribe('voice-quality-' + this.roomId, [{ kinds: [30078], '#d': [qualityDtag(this.roomId)] }], (event) => this._onQualityEvent(event));
+  }
+
+  _onQualityEvent(event) {
+    if (!this.roomId || (this._qualityAt || 0) > event.created_at) return;
+    if (!mayChangeQuality(this.roles, this.serverId, event.pubkey)) { this._qualityPending = event; return; }
+    this._qualityPending = null;
+    let data; try { data = JSON.parse(event.content); } catch { return; }
+    this._qualityAt = event.created_at;
+    this._roomPolicy = normalizeQuality(data);
+    this._hubQualityChanged();
+  }
+
+  async publishRoomQuality(policy) {
+    if (!this.roomId) throw new Error('join the voice room first');
+    if (!mayChangeQuality(this.roles, this.serverId, this.auth.pubkey)) throw new Error('only a server admin can change the room quality');
+    const signed = await this.auth.sign({ kind: 30078, created_at: Math.max(Math.floor(Date.now() / 1000), (this._qualityAt || 0) + 1), tags: [['d', qualityDtag(this.roomId)], ['s', this.serverId]], content: buildQualityContent(policy) });
+    this.pool.publish(signed);
+    this._onQualityEvent(signed);
+    return signed.id;
   }
 
   setDenoiserLoader(loader) { this._denoiserLoader = loader; if (this._clipBus) this._applyDenoiser(); }
@@ -252,6 +317,7 @@ export class VoiceSession extends EventTarget {
       this.actor.send({ type: 'connected' });
       this._subscribeSignals();
       this._subscribePresence();
+      this._subscribeQuality();
       this._joinTs = Date.now();
       this._hubConfirmed = false;
       await this._publishPresence('join');
@@ -292,7 +358,8 @@ export class VoiceSession extends EventTarget {
     if (this.cameraStream) { this.cameraStream.getTracks().forEach(t => t.stop()); this.cameraStream = null; }
     if (this.localStream) { this.localStream.getTracks().forEach(t => t.stop()); this.localStream = null; }
     if (this._localListenTrack) { this._localListenTrack.stop(); this._localListenTrack = null; }
-    if (this.roomId) { this.pool.unsubscribe('voice-presence-' + this.roomId); this.pool.unsubscribe('voice-signals-' + this.roomId); }
+    if (this.roomId) { this.pool.unsubscribe('voice-presence-' + this.roomId); this.pool.unsubscribe('voice-signals-' + this.roomId); this.pool.unsubscribe('voice-quality-' + this.roomId); }
+    this._roomPolicy = null; this._qualityAt = 0; this._lastRoomQuality = null;
     this._unsubscribeBanEnforcement();
     this.participants.clear();
     this.roomId = ''; this.channelName = '';
@@ -689,7 +756,7 @@ export class VoiceSession extends EventTarget {
     const signed = await this.auth.sign({
       kind: 30078, created_at: replaceableTs(),
       tags: [['d', 'zellous-voice:' + this.roomId], ['action', action], ['channel', this.channelName], ['server', this.serverId], ['s', this.serverId]],
-      content: JSON.stringify({ action, name: this.displayName, channel: this.channelName, muted: !!this.userMuted, ts: Date.now(), capScores, reflexive, uplinkKbps, uplinkClass, hub: this._sfuOwnClaim(), ...(this.stableRelay ? { stableRelay: true } : {}), ...(this.bridge ? { bridge: true } : {}), ...(this._localSpeaking ? { speaking: true } : {}) })
+      content: JSON.stringify({ action, name: this.displayName, channel: this.channelName, muted: !!this.userMuted, ts: Date.now(), capScores, reflexive, uplinkKbps, uplinkClass, hub: this._sfuOwnClaim(), ...(this._isHub() ? { hubQuality: this._hubConfig() } : {}), ...(this.stableRelay ? { stableRelay: true } : {}), ...(this.bridge ? { bridge: true } : {}), ...(this._localSpeaking ? { speaking: true } : {}) })
     });
     this.pool.publish(signed);
   }
@@ -774,8 +841,9 @@ export class VoiceSession extends EventTarget {
     if (data.action !== 'leave' && prev && (data.ts || 0) < prev.ts) return;
     const reborn = data.action === 'join' && !!prev && (data.ts || 0) > prev.ts;
     if (data.action === 'leave') { this.sfu.seen.delete(event.pubkey); this.sfu.suspect.delete(event.pubkey); }
-    else this.sfu.seen.set(event.pubkey, { at: Date.now() - Math.min(Math.max(0, Date.now() - (data.ts || 0)), PRESENCE_LIVE_MS), claim: data.hub || null, cls: typeof data.uplinkClass === 'number' ? data.uplinkClass : 0, stable: data.stableRelay === true, bridge: data.bridge === true, ts: data.ts || 0, joinTs: data.action === 'join' ? (data.ts || 0) : (prev ? prev.joinTs : 0) });
+    else this.sfu.seen.set(event.pubkey, { at: Date.now() - Math.min(Math.max(0, Date.now() - (data.ts || 0)), PRESENCE_LIVE_MS), claim: data.hub || null, cls: typeof data.uplinkClass === 'number' ? data.uplinkClass : 0, stable: data.stableRelay === true, bridge: data.bridge === true, quality: data.hubQuality && typeof data.hubQuality.bitrateKbps === 'number' ? { bitrateKbps: data.hubQuality.bitrateKbps, stereo: data.hubQuality.stereo !== false, fec: data.hubQuality.fec !== false, source: data.hubQuality.source === 'admin' ? 'admin' : 'hub' } : null, ts: data.ts || 0, joinTs: data.action === 'join' ? (data.ts || 0) : (prev ? prev.joinTs : 0) });
     if (reborn) this._sfuReborn(event.pubkey);
+    this._noteRoomQuality();
     if (data.capScores || data.uplinkKbps != null) {
       if (!this.sfu.capacityMatrix) this.sfu.capacityMatrix = new Map();
       this.sfu.capacityMatrix.set(event.pubkey, { ...(data.capScores || {}), _self: data.uplinkKbps || 0 });
@@ -1000,7 +1068,7 @@ export class VoiceSession extends EventTarget {
         const p = s.getParameters(); if (!p.encodings?.length) return;
         p.encodings[0].networkPriority = 'high';
 
-        p.encodings[0].maxBitrate = this._targetBitrate || OPUS_BITRATE_LADDER[DEFAULT_AUDIO_QUALITY];
+        p.encodings[0].maxBitrate = (this._isHub() && !this._isOwnSenderTrack(s.track)) ? this._hubConfig().bitrateKbps * 1000 : (this._targetBitrate || OPUS_BITRATE_LADDER[DEFAULT_AUDIO_QUALITY]);
         p.encodings[0].priority = 'high';
         s.setParameters(p).catch(() => {});
       });
@@ -1074,7 +1142,7 @@ export class VoiceSession extends EventTarget {
     const drainBuf = () => { addCands(peer.bufferedCandidates); peer.bufferedCandidates = []; };
     const doAnswer = async () => {
       if (fsmActor.getSnapshot().can({ type: 'recv_offer' })) fsmActor.send({ type: 'recv_offer' });
-      await pc.setRemoteDescription(new RTCSessionDescription(data.data));
+      await pc.setRemoteDescription(new RTCSessionDescription(this._mungeRemote(data.data)));
       peer.remoteDescSet = true; drainBuf();
       const hasAudioTx = pc.getTransceivers().some(t => t.receiver.track?.kind === 'audio' && !peer.relayTxs?.has(t));
       if (!hasAudioTx) pc.addTransceiver('audio', { direction: outStream(this) ? 'sendrecv' : 'recvonly' });
@@ -1089,7 +1157,7 @@ export class VoiceSession extends EventTarget {
       if (collision && polite) { pc.setLocalDescription({ type: 'rollback' }).then(doAnswer).catch((e) => this._dbg('rollback-fail', { peer: from.slice(0, 6), err: String(e && e.message).slice(0, 80) })); return; }
       doAnswer().catch((e) => this._dbg('answer-fail', { peer: from.slice(0, 6), err: String(e && e.message).slice(0, 80) }));
     } else if (data.type === 'answer' && pc.signalingState === 'have-local-offer') {
-      pc.setRemoteDescription(new RTCSessionDescription(data.data)).then(() => { peer.remoteDescSet = true; drainBuf(); }).catch((e) => this._dbg('answer-apply-fail', { peer: from.slice(0, 6), err: String(e && e.message).slice(0, 80) }));
+      pc.setRemoteDescription(new RTCSessionDescription(this._mungeRemote(data.data))).then(() => { peer.remoteDescSet = true; drainBuf(); }).catch((e) => this._dbg('answer-apply-fail', { peer: from.slice(0, 6), err: String(e && e.message).slice(0, 80) }));
     } else if (data.type === 'relay') {
       this._noteRelay(peer, from, data.data.streamId, data.data.src);
     } else if (data.type === 'ice') {
@@ -1187,7 +1255,7 @@ export class VoiceSession extends EventTarget {
   _renegotiate(peerPubkey, peer) {
     const pc = peer.pc; if (!pc) return;
     if (pc.signalingState !== 'stable') { peer._renegotiate = true; return; }
-    pc.createOffer().then((o) => { o.sdp = this._mungeDtx(o.sdp); return pc.setLocalDescription(o).then(() => this._publishSignal(peerPubkey, 'offer', o)); }).catch((e) => this._dbg('renegotiate-fail', { peer: peerPubkey.slice(0, 6), err: String(e && e.message).slice(0, 80) }));
+    pc.createOffer().then((o) => { o.sdp = this._mungeDtx(o.sdp); return pc.setLocalDescription(o).then(() => { this._applyAudioHints(pc); this._publishSignal(peerPubkey, 'offer', o); }); }).catch((e) => this._dbg('renegotiate-fail', { peer: peerPubkey.slice(0, 6), err: String(e && e.message).slice(0, 80) }));
   }
 
   _sfuRelayAll() {
@@ -1413,6 +1481,8 @@ export class VoiceSession extends EventTarget {
     this.sfu.actor?.send({ type: 'elected' });
     this._dbg('elect', { hub: winner.slice(0, 6), previous: previous && previous.slice(0, 6), live: [...live].map(([pk, v]) => pk.slice(0, 6) + ':' + (this.sfu.seen.get(pk) ? Date.now() - this.sfu.seen.get(pk).at : 0) + ':' + (v.claim ? v.claim.slice(0, 6) : '-')) });
     this._emit('hub-changed', { hub: winner, previous, uplink: live.get(winner).cls, voters: live.size });
+    for (const [, peer] of this.peers) if (peer.pc) this._applyAudioHints(peer.pc);
+    this._noteRoomQuality();
     this._publishPresence('hub').catch(() => {});
     this._sfuApplyTopology(winner);
   }
