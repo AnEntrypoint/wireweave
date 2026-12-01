@@ -87,8 +87,8 @@ export const createVoiceRooms = ({ relayPool, auth, roles = null, now = () => Da
     const room = roomOf(edge.roomId);
     if (!room || !room.guests) return;
     if (!mayConfigureRadio(room.serverId, event.pubkey) || room.guests.signer() !== event.pubkey) return;
-    if (!room.guests.applyEdge(edge, now())) return;
-    notify('occupants', { serverId: room.serverId, channelName: room.channelName });
+    const changed = room.guests.applyEdge(edge, now());
+    if (changed) notify('occupants', { serverId: room.serverId, channelName: room.channelName });
     scheduleGuests(room);
   };
 

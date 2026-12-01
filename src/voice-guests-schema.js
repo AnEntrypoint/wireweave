@@ -8,6 +8,9 @@ export const GUESTS_STALE_MS = 120000;
 export const EDGE_STALE_MS = 4000;
 export const EDGE_REPEAT_MS = 3000;
 export const EDGE_MAX_PER_SEC = 5;
+export const EDGE_COALESCE_MS = 100;
+export const EDGE_COALESCE_QUIET_MS = 250;
+export const EDGE_COALESCE_MAX_HOLD_MS = 1000;
 export const EDGE_MAX_AGE_MS = 30000;
 export const MAX_GUESTS = 99;
 export const MAX_GUEST_NAME = 64;
@@ -73,19 +76,36 @@ export const createGuestStore = () => {
     applyEdge(edge, now) {
       if (now - edge.created > EDGE_MAX_AGE_MS) return false;
       if (!roster.guests.some((g) => g.id === edge.userId)) return false;
-      const e = edges.get(edge.userId) || { on: false, at: 0, seen: 0, recent: [] };
-      if (edge.at < e.at) return false;
+      const e = edges.get(edge.userId) || { on: false, at: 0, seen: 0, recent: [], applied: -Infinity, pending: null };
+      const lastAt = Math.max(e.at, e.pending ? e.pending.at : 0);
+      if (edge.at < lastAt) return false;
+      if (e.applied > -Infinity && edge.at - lastAt < EDGE_COALESCE_MS) {
+        const since = e.pending ? e.pending.since : now;
+        e.pending = { on: edge.on, at: edge.at, since, due: Math.min(now + EDGE_COALESCE_QUIET_MS, since + EDGE_COALESCE_MAX_HOLD_MS) };
+        edges.set(edge.userId, e);
+        return false;
+      }
       e.recent = e.recent.filter((t) => now - t < 1000);
       if (e.recent.length >= EDGE_MAX_PER_SEC) { edges.set(edge.userId, e); return false; }
       e.recent.push(now);
-      e.on = edge.on; e.at = edge.at; e.seen = now;
+      e.on = edge.on; e.at = edge.at; e.seen = now; e.applied = now; e.pending = null;
       edges.set(edge.userId, e);
       return true;
+    },
+    flush(now) {
+      let changed = false;
+      for (const e of edges.values()) {
+        if (!e.pending || now < e.pending.due) continue;
+        if (e.on !== e.pending.on) changed = true;
+        e.on = e.pending.on; e.at = e.pending.at; e.seen = now; e.applied = now; e.pending = null;
+      }
+      return changed;
     },
     live(now) { return roster.by && now - roster.ts < GUESTS_STALE_MS; },
     signer() { return roster.by; },
     view(now) {
       if (!this.live(now)) return [];
+      this.flush(now);
       return roster.guests.map((g) => {
         const e = edges.get(g.id);
         const speaking = !!e && e.on && now - e.seen < EDGE_STALE_MS && !g.selfMute && !g.selfDeaf;
@@ -94,6 +114,7 @@ export const createGuestStore = () => {
     },
     nextExpiry(now) {
       let next = Infinity;
+      for (const e of edges.values()) if (e.pending) next = Math.min(next, e.pending.due);
       for (const e of edges.values()) if (e.on) next = Math.min(next, e.seen + EDGE_STALE_MS);
       if (roster.by) next = Math.min(next, roster.ts + GUESTS_STALE_MS);
       return next === Infinity ? 0 : Math.max(0, next - now);
