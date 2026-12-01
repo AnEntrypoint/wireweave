@@ -1,5 +1,4 @@
 import { replaceableTs } from './dtag.js';
-import { createRnnoiseNode } from './rnnoise-node.js';
 import { qualityDtag, normalizeQuality, buildQualityContent, mayChangeQuality, resolveHubConfig, mungeRemoteOpus } from './voice-quality.js';
 import { VOICE_SETTINGS, BY_KEY, voiceDefaults, clampSetting, opusFmtp, RENEGOTIATE_KEYS, HUB_KEYS } from './voice-settings.js';
 import { buildClipBus, disposeClipBus, outStream, playClip, clipReadiness } from './voice-clips.js';
@@ -224,17 +223,17 @@ export class VoiceSession extends EventTarget {
     return signed.id;
   }
 
-  setDenoiserLoader(loader) { this._denoiserLoader = loader; if (this._clipBus) this._applyDenoiser(); }
+  setDenoiserFactory(factory) { this._denoiserFactory = factory; if (this._clipBus) this._applyDenoiser(); }
 
   async _applyDenoiser() {
     const bus = this._clipBus; if (!bus) return;
     const want = this.audioSettings.noiseSuppression === 'rnnoise';
     const token = (this._denoiserToken = (this._denoiserToken || 0) + 1);
     if (!want) { bus.setMicProcessor(null); return; }
-    if (!this._denoiserLoader) { this._emit('media-warning', { message: 'RNNoise is not available in this build' }); return; }
+    if (!this._denoiserFactory) { this._emit('media-warning', { message: 'RNNoise is not available in this build' }); return; }
     if (this._clipBusCtx.sampleRate !== 48000) { this._emit('media-warning', { message: 'RNNoise needs a 48 kHz capture rate; choose 48 kHz and rejoin' }); return; }
     try {
-      const node = await createRnnoiseNode(this._clipBusCtx, this._denoiserLoader, this.audioSettings.channelMode === 'stereo' ? 2 : 1);
+      const node = await this._denoiserFactory(this._clipBusCtx, this.audioSettings.channelMode === 'stereo' ? 2 : 1);
       if (token !== this._denoiserToken || this._clipBus !== bus) { if (node) node.dispose(); return; }
       bus.setMicProcessor(node);
     } catch (e) { this._emit('media-warning', { message: 'RNNoise could not start: ' + (e && e.message) }); }
