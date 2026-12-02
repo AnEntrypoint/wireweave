@@ -1,6 +1,7 @@
 import { buildMentionTags, mentionTagsOf } from './mentions.js';
 import { joinContent, greetingFor } from './membership.js';
 import { hexChannelId } from './channel-hex.js';
+import { watchServer } from './server-search.js';
 import { safeImageUrl } from './account.js';
 const BRIDGE_TAG = 'zdb-bridge';
 const BRIDGE_USER_PREFIX = 'zdb-user:';
@@ -277,6 +278,10 @@ export class Chat extends EventTarget {
   _setHistory(patch) {
     this.history = { ...this.history, ...patch };
     this._emit('history', this.history);
+  }
+
+  watchServer(serverId, channelIds, onChange) {
+    return watchServer(this, { serverId, channelIds, applyEdits, onChange });
   }
 
   async loadOlder() {
