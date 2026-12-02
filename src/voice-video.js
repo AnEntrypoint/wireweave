@@ -1,6 +1,7 @@
 export const VIDEO_SIZES = { 180: [320, 180], 360: [640, 360], 480: [854, 480], 720: [1280, 720], 1080: [1920, 1080] };
 export const LOW_VIDEO_KBPS = 150;
 export const LOW_VIDEO_SCALE = 3;
+export const FULL_VIDEO_KBPS = 6000;
 
 export const CAMERA_KEYS = ['cameraResolution', 'cameraFps', 'backgroundBlur'];
 export const SCREEN_KEYS = ['screenResolution', 'screenFps', 'screenHint'];
@@ -18,9 +19,10 @@ export const videoSenderPlan = (settings, { own, screen, want = 'auto' }) => {
   let kbps = own ? (screen ? settings.screenBitrateKbps : settings.cameraBitrateKbps) : settings.hubVideoBitrateKbps;
   let scale = 1;
   if (want === 'low') { kbps = kbps ? Math.min(kbps, LOW_VIDEO_KBPS) : LOW_VIDEO_KBPS; scale = LOW_VIDEO_SCALE; }
+  if (want === 'high' && !kbps) kbps = FULL_VIDEO_KBPS;
   return {
     maxBitrate: kbps ? kbps * 1000 : null, scale, codec: own ? settings.videoCodec : 'auto',
-    degradation: own && screen ? (settings.screenHint === 'motion' ? 'maintain-framerate' : 'maintain-resolution') : 'balanced',
+    degradation: own && screen ? (settings.screenHint === 'motion' ? 'maintain-framerate' : 'maintain-resolution') : want === 'high' ? 'maintain-resolution' : 'balanced',
   };
 };
 
