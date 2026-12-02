@@ -77,6 +77,7 @@ export class VoiceSession extends EventTarget {
     this.localStream = null; this.cameraStream = null; this.screenSharing = false;
     this.heartbeat = null; this.joinTs = 0;
     this.muted = false; this.deafened = false;
+    this.serverMuted = false; this.serverDeafened = false; this._movedAt = 0; this._kickSeen = 0;
     this.sfu = { mode: 'mesh', hub: null, hubLostAt: null, electionTimer: null, statsInterval: null, actor: null, seen: new Map(), suspect: new Map(), pubkeyByShortId: new Map(), routeTimer: null, routeFor: null, myClass: undefined };
     this.retrySchedule = {};
     this._epoch = 0;
@@ -316,6 +317,7 @@ export class VoiceSession extends EventTarget {
     this.channelName = channelName;
     this.joinTs = Math.floor(Date.now() / 1000);
     this.userMuted = false;
+    this.serverMuted = false; this.serverDeafened = false;
     this.displayName = displayName;
     try {
       const roomId = await deriveRoomId(this.serverId, channelName);
@@ -357,6 +359,7 @@ export class VoiceSession extends EventTarget {
       this._sfuStart();
       this._subscribeBanEnforcement();
       this._emit('connected', { roomId: this.roomId, channelName });
+      this._enforceBans();
     } catch (e) {
       if (epoch !== this._epoch) return;
       this._releaseLocalMedia();
@@ -395,7 +398,8 @@ export class VoiceSession extends EventTarget {
     this._unsubscribeBanEnforcement();
     this.participants.clear();
     this.roomId = ''; this.channelName = '';
-    this.muted = false; this.deafened = false; this.livePlaybackOpen = true;
+    this.muted = false; this.deafened = false;
+    this.serverMuted = false; this.serverDeafened = false; this.livePlaybackOpen = true;
     this.actor.send({ type: 'done' });
     this._dropShareSound();
     if (this.cameraStream) { this.cameraStream.getTracks().forEach(t => t.stop()); this.cameraStream = null; }
@@ -487,6 +491,7 @@ export class VoiceSession extends EventTarget {
 
   setMuted(want) {
     const next = !!want;
+    if (!next && this.serverMuted) { this._emit('server-mute-block', {}); return; }
     if (this.muted === next) return;
     this.muted = next;
     if (this.localStream) this.localStream.getAudioTracks().forEach(t => t.enabled = !this.muted);
@@ -776,7 +781,27 @@ export class VoiceSession extends EventTarget {
   }
 
   _applyPlaybackMute() {
-    for (const [, peer] of [...this.peers, ...this.relayed]) if (peer.audioEl) peer.audioEl.muted = this.deafened || !this.livePlaybackOpen;
+    for (const [pk, peer] of [...this.peers, ...this.relayed]) if (peer.audioEl) peer.audioEl.muted = this.peerSilenced(pk);
+    this._emit('playback', {});
+  }
+
+  peerSilenced(pubkey) {
+    return this.deafened || this.serverDeafened || !this.livePlaybackOpen || !!(this.serverId && this.bans?.voiceMod?.(this.serverId, pubkey)?.mute);
+  }
+
+  _applyVoiceMod() {
+    const mine = this.bans.voiceMod?.(this.serverId, this.auth.pubkey);
+    const muted = !!mine?.mute, deaf = !!mine?.deaf;
+    if (muted !== this.serverMuted || deaf !== this.serverDeafened) {
+      if (muted) { this.setMuted(true); this.userMuted = true; this._scheduleMutePresence(); }
+      this.serverMuted = muted; this.serverDeafened = deaf;
+      this._emit('server-voice', { mute: muted, deaf });
+    }
+    this._applyPlaybackMute();
+    if (mine?.moveTo && mine.moveAt >= this.joinTs && mine.moveAt > this._movedAt && mine.moveTo !== this.channelName) {
+      this._movedAt = mine.moveAt;
+      this._emit('moved', { channel: mine.moveTo });
+    }
   }
 
   setLivePlayback(open) {
@@ -882,8 +907,12 @@ export class VoiceSession extends EventTarget {
 
   _enforceBans() {
     if (!this.bans || !this.serverId) return;
-    const selfBlocked = this.bans.isBanned(this.serverId, this.auth.pubkey) || this.bans.isTimedOut(this.serverId, this.auth.pubkey) || this.bans.isKicked?.(this.serverId, this.auth.pubkey);
-    if (selfBlocked) { this.disconnect(); return; }
+    if (!this.roomId) return;
+    const me = this.auth.pubkey;
+    const reason = this.bans.isBanned(this.serverId, me) ? 'ban' : this.bans.isTimedOut(this.serverId, me) ? 'timeout' : this.bans.isKicked?.(this.serverId, me, this.joinTs) && this.bans.kickedAt(this.serverId, me) > this._kickSeen ? 'kick' : '';
+    if (reason === 'kick') this._kickSeen = this.bans.kickedAt(this.serverId, me);
+    if (reason) { this._emit('removed', { reason }); this.disconnect(); return; }
+    this._applyVoiceMod();
     for (const pk of Array.from(this.peers.keys())) {
       if (this.bans.isBanned(this.serverId, pk) || this.bans.isTimedOut(this.serverId, pk) || this.bans.isKicked?.(this.serverId, pk)) this._closePeer(pk);
     }

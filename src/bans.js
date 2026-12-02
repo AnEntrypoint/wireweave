@@ -1,6 +1,8 @@
 import { dtag, parseDtag, replaceableTs } from './dtag.js';
 
 const AUDIT_LOG_MAX = 200;
+const KICK_HOLD_S = 10;
+const nowSec = () => Math.floor(Date.now() / 1000);
 
 export class Bans extends EventTarget {
   constructor({ relayPool, auth = null, roles = null }) {
@@ -14,7 +16,13 @@ export class Bans extends EventTarget {
   }
 
   isBanned(serverId, pubkey) { return !!(this.store.get(serverId)?.banned || []).includes(pubkey); }
-  isKicked(serverId, pubkey) { return !!(this.store.get(serverId)?.kicked || []).includes(pubkey); }
+  isKicked(serverId, pubkey, since = null) {
+    const at = this.store.get(serverId)?.kickedAt?.[pubkey];
+    if (!at) return false;
+    return since == null ? nowSec() - at < KICK_HOLD_S : at >= since;
+  }
+  kickedAt(serverId, pubkey) { return this.store.get(serverId)?.kickedAt?.[pubkey] || 0; }
+  voiceMod(serverId, pubkey) { return this.store.get(serverId)?.voiceMods?.[pubkey] || null; }
   isMuted(serverId, channelId, pubkey) { return !!(this.store.get(serverId)?.muted?.[channelId] || []).includes(pubkey); }
 
   isTimedOut(serverId, pubkey) {
@@ -125,6 +133,21 @@ export class Bans extends EventTarget {
     this.pool.publish(signed);
   }
 
+  async setVoiceMod(serverId, pubkey, patch) {
+    if (!this.auth?.isLoggedIn()) throw new Error('Not logged in');
+    if (this.roles && !this.roles.isAdmin(serverId)) throw new Error('Insufficient permissions');
+    this._assertCanTarget(serverId, pubkey);
+    const was = this.voiceMod(serverId, pubkey) || {};
+    const next = { mute: !!was.mute, deaf: !!was.deaf, ...patch };
+    if (patch.moveTo) next.moveAt = nowSec();
+    const signed = await this.auth.sign({
+      kind: 30078, created_at: replaceableTs(),
+      tags: [['d', dtag('vmod', serverId, pubkey)], ['s', serverId]],
+      content: JSON.stringify({ action: 'vmod', pubkey, ...next })
+    });
+    this.pool.publish(signed);
+  }
+
   getAuditLog(serverId = null) {
     return serverId ? this.auditLog.filter((e) => e.serverId === serverId) : this.auditLog.slice();
   }
@@ -149,10 +172,10 @@ export class Bans extends EventTarget {
           const dTag = event.tags.find(t => t[0] === 'd');
           if (!dTag?.[1]) return;
           const parsed = parseDtag(dTag[1]);
-          if (!parsed || !['ban', 'unban', 'timeout', 'kick', 'mute'].includes(parsed.ns)) return;
+          if (!parsed || !['ban', 'unban', 'timeout', 'kick', 'mute', 'vmod'].includes(parsed.ns)) return;
           const pubkey = parsed.parts[parsed.parts.length - 1];
           if (!this._mayModerate(serverId, event.pubkey, pubkey)) return;
-          const data = this.store.get(serverId) || { banned: [], timeouts: {}, kicked: [], muted: {}, _banTs: {} };
+          const data = this.store.get(serverId) || { banned: [], timeouts: {}, kickedAt: {}, voiceMods: {}, muted: {}, _banTs: {} };
           data.muted = data.muted || {};
           data._banTs = data._banTs || {};
 
@@ -169,12 +192,16 @@ export class Bans extends EventTarget {
               data.banned = data.banned.filter((p) => p !== pubkey);
             }
           } else if (parsed.ns === 'kick' && pubkey) {
-            data.kicked = data.kicked || [];
-            if (!data.kicked.includes(pubkey)) data.kicked.push(pubkey);
+            data.kickedAt = data.kickedAt || {};
+            data.kickedAt[pubkey] = Math.max(data.kickedAt[pubkey] || 0, eventTs);
           } else if (parsed.ns === 'timeout' && pubkey) {
             const body = JSON.parse(event.content);
             if (body.expiry > Math.floor(Date.now() / 1000)) (data.timeouts = data.timeouts || {})[pubkey] = { expiry: body.expiry };
             else if (data.timeouts?.[pubkey]) delete data.timeouts[pubkey];
+          } else if (parsed.ns === 'vmod' && pubkey) {
+            const body = JSON.parse(event.content);
+            data.voiceMods = data.voiceMods || {};
+            if ((data.voiceMods[pubkey]?.at || 0) <= eventTs) data.voiceMods[pubkey] = { mute: body.mute === true, deaf: body.deaf === true, moveTo: typeof body.moveTo === 'string' ? body.moveTo.slice(0, 200) : '', moveAt: Number.isFinite(body.moveAt) ? body.moveAt : 0, at: eventTs };
           } else if (parsed.ns === 'mute' && pubkey) {
             const body = JSON.parse(event.content);
 

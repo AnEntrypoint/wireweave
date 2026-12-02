@@ -1,6 +1,8 @@
 import { replaceableTs } from './dtag.js';
 
 
+export const REPORT_REASONS = ['spam', 'impersonation', 'illegal', 'nudity', 'profanity', 'malware', 'other'];
+
 export class Mutes extends EventTarget {
   constructor({ relayPool, auth }) {
     super();
@@ -12,6 +14,15 @@ export class Mutes extends EventTarget {
   }
 
   isMuted(pubkey) { return this.muted.has(pubkey); }
+
+  async report(pubkey, reason, { eventId = '', serverId = '' } = {}) {
+    if (!this.auth.isLoggedIn()) throw new Error('Not logged in');
+    if (!REPORT_REASONS.includes(reason)) throw new Error('Unknown report reason: ' + reason);
+    const tags = [eventId ? ['p', pubkey] : ['p', pubkey, reason], ...(eventId ? [['e', eventId, reason]] : []), ...(serverId ? [['s', serverId]] : [])];
+    const signed = await this.auth.sign({ kind: 1984, created_at: Math.floor(Date.now() / 1000), tags, content: '' });
+    this.pool.publish(signed);
+    return signed.id;
+  }
   list() { return Array.from(this.muted); }
 
   async mute(pubkey) {
