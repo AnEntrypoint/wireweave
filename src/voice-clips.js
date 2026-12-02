@@ -36,6 +36,33 @@ export const swapSenders = (s, from, to) => {
   }
 };
 
+export const replaceMic = async (s, deviceId) => {
+  s.deviceId = deviceId || null;
+  if (!s.roomId || !s.localStream) return false;
+  const epoch = s._epoch;
+  const stream = await s.md.getUserMedia({ audio: s._micConstraints() });
+  if (epoch !== s._epoch || !s.roomId) { stream.getTracks().forEach((t) => t.stop()); return false; }
+  const old = s.localStream;
+  const sent = outStream(s).getAudioTracks()[0] || null;
+  const track = stream.getAudioTracks()[0];
+  track.enabled = !s.muted;
+  s._detachAnalyzer('local');
+  s._stopClipVad();
+  if (s._localListenTrack) s._localListenTrack.stop();
+  s.localStream = stream;
+  s._localListenTrack = track.clone();
+  s._localListenTrack.enabled = true;
+  const listen = new MediaStream([s._localListenTrack]);
+  s._attachAnalyzer('local', listen);
+  s._startClipVad(listen);
+  buildClipBus(s);
+  const next = outStream(s).getAudioTracks()[0];
+  swapSenders(s, sent, next);
+  swapSenders(s, old.getAudioTracks()[0], next);
+  old.getTracks().forEach((t) => t.stop());
+  return true;
+};
+
 export const clipReadiness = (s) => {
   if (!s.roomId || s.actor.getSnapshot().matches('idle')) return { ok: false, reason: 'not-connected' };
   if (s.userMuted) return { ok: false, reason: 'muted' };

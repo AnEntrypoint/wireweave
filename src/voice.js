@@ -1,7 +1,8 @@
 import { replaceableTs } from './dtag.js';
+import { readLinkStats } from './voice-stats.js';
 import { qualityDtag, normalizeQuality, buildQualityContent, mayChangeQuality, resolveHubConfig, mungeRemoteOpus } from './voice-quality.js';
 import { VOICE_SETTINGS, BY_KEY, voiceDefaults, clampSetting, opusFmtp, RENEGOTIATE_KEYS, HUB_KEYS } from './voice-settings.js';
-import { buildClipBus, disposeClipBus, outStream, playClip, clipReadiness } from './voice-clips.js';
+import { buildClipBus, disposeClipBus, outStream, playClip, clipReadiness, replaceMic } from './voice-clips.js';
 import { createStreamTap } from './vad/stream-tap.js';
 import { deriveRoomId } from './voice-room-id.js';
 import { SPEAKER_ACTIVE_RMS, frameRms, isActive, stepSpeaking, meterLevel } from './voice-activity.js';
@@ -126,6 +127,16 @@ export class VoiceSession extends EventTarget {
     if (noiseSuppression !== undefined) this.noiseSuppression = !!noiseSuppression;
     if (autoGainControl !== undefined) this.autoGainControl = !!autoGainControl;
     if (echoCancellation !== undefined) this.echoCancellation = !!echoCancellation;
+  }
+
+  switchInput(deviceId) { return replaceMic(this, deviceId); }
+
+  _micConstraints() {
+    return {
+      echoCancellation: this.echoCancellation, noiseSuppression: this.noiseSuppression, autoGainControl: this.autoGainControl,
+      sampleRate: { ideal: this.audioSettings.sampleRate }, channelCount: { ideal: this.audioSettings.channelMode === 'stereo' ? 2 : 1 },
+      ...(this.deviceId ? { deviceId: { exact: this.deviceId } } : {})
+    };
   }
 
   setPttMode(on) { this.pttMode = !!on; }
@@ -287,11 +298,7 @@ export class VoiceSession extends EventTarget {
 
       let stream = null;
       try {
-        stream = await this.md.getUserMedia({ audio: {
-          echoCancellation: this.echoCancellation, noiseSuppression: this.noiseSuppression, autoGainControl: this.autoGainControl,
-          sampleRate: { ideal: this.audioSettings.sampleRate }, channelCount: { ideal: this.audioSettings.channelMode === 'stereo' ? 2 : 1 },
-          ...(this.deviceId ? { deviceId: { exact: this.deviceId } } : {})
-        } });
+        stream = await this.md.getUserMedia({ audio: this._micConstraints() });
       } catch (mediaErr) {
         this._emit('media-warning', { message: 'joined listen-only: ' + mediaErr.message });
       }
@@ -743,7 +750,9 @@ export class VoiceSession extends EventTarget {
 
   remoteKeys() { return [...this.peers.keys(), ...this.relayed.keys()]; }
 
-  getParticipants() { return Array.from(this.participants, ([key, p]) => ({ ...p, key })); }
+  getParticipants() { return Array.from(this.participants, ([key, p]) => ({ ...p, key, pubkey: p.isLocal ? this.auth.pubkey : this.sfu.pubkeyByShortId.get(key) || null })); }
+
+  linkStats() { return readLinkStats(this); }
 
   async _publishPresence(action) {
     if (!this.auth.isLoggedIn() || !this.roomId) return;
