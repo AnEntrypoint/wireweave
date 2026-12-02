@@ -19,6 +19,7 @@ export const VOICE_SETTINGS = [
   S('autoGain', 'Processing', 'Automatic gain control', 'toggle', true, { help: 'Browser gain control on the live microphone track.' }),
   S('inputGain', 'Processing', 'Input gain', 'range', 1, { min: 0, max: 4, step: 0.05, unit: 'x', help: 'Multiplier applied to your microphone before it is sent.' }),
   S('vadThreshold', 'Processing', 'Voice activity sensitivity', 'range', 0.15, { min: 0, max: 1, step: 0.01, help: 'Level at which voice-activated mode opens. Lower opens on quieter speech.' }),
+  S('pttKey', 'Processing', 'Push-to-talk key', 'select', 'Space', { options: [['Space', 'Space'], ['KeyV', 'V'], ['KeyB', 'B'], ['KeyG', 'G'], ['Backquote', 'Backtick'], ['ControlRight', 'Right Ctrl'], ['AltRight', 'Right Alt'], ['ShiftRight', 'Right Shift'], ['F8', 'F8']], help: 'The key you hold to talk. It is ignored while you type in a text field.' }),
   S('pttReleaseMs', 'Processing', 'Push-to-talk release delay', 'range', 150, { min: 0, max: 2000, step: 25, unit: 'ms', help: 'Keeps the microphone open this long after you let go, so the end of a sentence is not clipped.' }),
   S('masterVolume', 'Playback', 'Master volume', 'range', 1, { min: 0, max: 2, step: 0.01, unit: 'x', help: 'Volume of everyone you hear. Above 1 (100 percent) is boosted and passes through the limiter.' }),
   S('limiter', 'Playback', 'Limiter on boosted audio', 'toggle', true, { help: 'Prevents clipping when a volume is raised above 100 percent.' }),

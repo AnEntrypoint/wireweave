@@ -132,6 +132,10 @@ export const createWireweave = ({
   });
 
   servers.addEventListener('updated', watchJoined);
+  channels.addEventListener('updated', (e) => {
+    if (e.detail?.provisional || !unread.serverId || channels.serverId !== unread.serverId) return;
+    unread.start(channels.serverId, channels.channels).then(() => unread.setActive(currentChannelId));
+  });
 
   let voice = null;
   const ensureVoice = ({ serverId, displayName, onAudioTrack, onVideoTrack, stableRelay = false, bridge = false }) => {
