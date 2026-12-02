@@ -50,9 +50,19 @@ export class EphemeralRelay {
   _handleReq(ws, subId, filters) {
     if (!subId) return;
     this.clients.get(ws)?.set(subId, filters);
-    const matched = this.events.filter((e) => this._matches(e, filters));
-    for (const e of matched) this._send(ws, ['EVENT', subId, e]);
+    for (const e of this._query(filters)) this._send(ws, ['EVENT', subId, e]);
     this._send(ws, ['EOSE', subId]);
+  }
+
+  _query(filters) {
+    if (!Array.isArray(filters) || filters.length === 0) return [...this.events];
+    const picked = new Set();
+    for (const f of filters) {
+      let hits = this.events.filter((e) => this._matchesOne(e, f));
+      if (Number.isInteger(f.limit)) hits = [...hits].sort((a, b) => b.created_at - a.created_at).slice(0, f.limit);
+      for (const e of hits) picked.add(e);
+    }
+    return this.events.filter((e) => picked.has(e));
   }
 
   _handleClose(ws, subId) {

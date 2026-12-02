@@ -39,6 +39,9 @@ const PROFILE_BATCH_MAX = 40;
 const PROFILE_LIVE_MAX = 150;
 const PROFILE_EOSE_WAIT_MS = 4000;
 
+const HISTORY_WAIT_MS = 6000;
+const HISTORY_PAGE = 50;
+
 const supersedes = (edit, other) => edit.edited && other.userId === edit.userId && (other.id === edit.editOf || (other.edited && other.editOf === edit.editOf && other.editedAt < edit.editedAt));
 
 export const applyEdits = (list) => list.filter((m) => !list.some((e) => e !== m && supersedes(e, m)));
@@ -175,6 +178,7 @@ export class Chat extends EventTarget {
     const { serverId } = this.getChannelContext();
     if (this.activeScope) {
       this.pool.unsubscribe('chat-' + this.activeScope);
+      this.pool.unsubscribe('chat-older-' + this.activeScope);
       this.pool.unsubscribe('chat-deletions-' + this.activeScope);
       this.pool.unsubscribe('chat-typing-' + this.activeScope);
     }
@@ -183,6 +187,8 @@ export class Chat extends EventTarget {
     this.activeChannelId = channelId;
     this._emit('channel', { channelId });
     this.messages = [];
+    this.history = { loading: !!scope, olderLoading: false, olderLoaded: false, complete: false };
+    this._emit('history', this.history);
     this.deletedIds = this.deletedIds || new Set();
     this._emit('messages', { list: [] });
     if (!scope) return;
@@ -190,6 +196,8 @@ export class Chat extends EventTarget {
     if (this.activeScope !== scope) return;
     const collected = [];
     let loaded = false;
+    const settle = () => { if (this.activeScope === scope && this.history.loading) this._setHistory({ loading: false }); };
+    const everyone = this.pool.eoseFromAll(settle, HISTORY_WAIT_MS);
     this.pool.subscribe('chat-' + scope,
       [{ kinds: [42], '#e': [chanHex], limit: 50 }],
       (ev) => {
@@ -198,7 +206,8 @@ export class Chat extends EventTarget {
         if (this.activeScope !== scope) return;
         if (loaded) this._addMessage(msg); else collected.push(msg);
       },
-      () => {
+      (url) => {
+        everyone(url);
         if (loaded || this.activeScope !== scope) return;
         loaded = true;
         const known = new Set(collected.map((m) => m.id));
@@ -206,6 +215,7 @@ export class Chat extends EventTarget {
         merged.sort((a, b) => a.timestamp - b.timestamp);
         this.messages = applyEdits(merged);
         this._emit('messages', { list: this.messages });
+        if (this.messages.length) settle();
       });
     for (const ev of (this.pool.outboxEvents ? this.pool.outboxEvents() : [])) {
       if (ev.kind !== 42 || ev.pubkey !== this.auth.pubkey || !(ev.tags || []).some((t) => t[0] === 'e' && t[1] === chanHex)) continue;
@@ -262,6 +272,44 @@ export class Chat extends EventTarget {
     if (!this.messages.some((m) => m.id === id)) return;
     this.messages = this.messages.filter((m) => m.id !== id);
     this._emit('messages', { list: this.messages });
+  }
+
+  _setHistory(patch) {
+    this.history = { ...this.history, ...patch };
+    this._emit('history', this.history);
+  }
+
+  async loadOlder() {
+    const scope = this.activeScope;
+    if (!scope || !this.history || this.history.loading || this.history.olderLoading || this.history.complete) return false;
+    this._setHistory({ olderLoading: true });
+    const { serverId } = this.getChannelContext();
+    const chanHex = await hexChannelId(this.activeChannelId, serverId);
+    if (this.activeScope !== scope) return false;
+    const oldest = this.messages.reduce((t, m) => Math.min(t, Math.floor(m.timestamp / 1000)), Math.floor(Date.now() / 1000));
+    const known = new Set(this.messages.map((m) => m.id));
+    const older = [];
+    const subId = 'chat-older-' + scope;
+    return new Promise((resolve) => {
+      const done = () => {
+        this.pool.unsubscribe(subId);
+        if (this.activeScope !== scope) return resolve(false);
+        const fresh = older.filter((m) => !this.deletedIds.has(m.id));
+        if (!fresh.length) { this._setHistory({ olderLoading: false, complete: true }); return resolve(false); }
+        const merged = applyEdits([...fresh, ...this.messages].sort((a, b) => a.timestamp - b.timestamp));
+        this.messages = merged;
+        this._setHistory({ olderLoading: false, olderLoaded: true });
+        this._emit('messages', { list: merged });
+        resolve(true);
+      };
+      this.pool.subscribe(subId, [{ kinds: [42], '#e': [chanHex], until: oldest, limit: HISTORY_PAGE }],
+        (ev) => {
+          if (known.has(ev.id) || !(ev.tags || []).some((t) => t[0] === 'e' && t[1] === chanHex) || this._isBlocked(serverId, ev.pubkey)) return;
+          known.add(ev.id);
+          older.push(this._eventToMsg(ev));
+        },
+        this.pool.eoseFromAll(done, HISTORY_WAIT_MS));
+    });
   }
 
   async deleteMessage(id) {
