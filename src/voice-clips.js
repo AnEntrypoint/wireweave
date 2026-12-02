@@ -6,8 +6,9 @@ export const buildClipBus = (s) => {
   if (!ctx) return null;
   if (ctx.state === 'suspended') ctx.resume().catch(() => {});
   const micTrack = s.localStream ? s.localStream.getAudioTracks()[0] || null : null;
-  s._clipBus = createClipBus(ctx, { micTrack, micGain: s.audioSettings.inputGain, channels: s.audioSettings.channelMode === 'stereo' ? 2 : 1 });
+  s._clipBus = createClipBus(ctx, { micTrack, micGain: s.audioSettings.inputGain, micLimit: s.audioSettings.inputLimiter, channels: s.audioSettings.channelMode === 'stereo' ? 2 : 1 });
   s._clipBusCtx = ctx;
+  s._shareOff = s._shareTrack && s._shareTrack.readyState === 'live' ? s._clipBus.addInput(s._shareTrack) : null;
   if (s.audioSettings.noiseSuppression === 'rnnoise' && s._applyDenoiser) s._applyDenoiser();
   const onState = () => { if (ctx.state === 'running' && s._clipBus) swapSenders(s, micTrack, s._clipBus.track); };
   ctx.addEventListener('statechange', onState);

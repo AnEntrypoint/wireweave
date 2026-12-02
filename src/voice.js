@@ -170,6 +170,7 @@ export class VoiceSession extends EventTarget {
     if (changed.has('jitterBufferMs')) this._applyPlayoutAll();
     if (changed.has('echoCancellation') || changed.has('noiseSuppression') || changed.has('autoGain')) this._applyLiveConstraints();
     if (changed.has('inputGain') && this._clipBus) this._clipBus.setMicGain(next.inputGain);
+    if (changed.has('inputLimiter') && this._clipBus) this._clipBus.setMicLimiter(next.inputLimiter);
     if ((this.screenSharing ? SCREEN_KEYS : CAMERA_KEYS).some((k) => changed.has(k))) constrainLiveVideo(this);
     if (VIDEO_SENDER_KEYS.some((k) => changed.has(k))) { this._codecWarned = null; applyAllVideo(this); }
     if (changed.has('incomingVideo')) for (const peer of this.peers.values()) this._sendVideoWant(peer);
@@ -177,6 +178,20 @@ export class VoiceSession extends EventTarget {
     this._emit('audio-settings', { changed: [...changed], settings: next });
     return [...changed];
   }
+
+  _shareSound(track) {
+    if (!track) { this._emit('media-warning', { message: 'the screen is shared without sound: the browser gave none for that choice' }); return; }
+    if (!this._clipBus) { this._emit('media-warning', { message: 'the screen is shared without sound: join with a microphone to mix it in' }); return; }
+    this._shareTrack = track;
+    this._shareOff = this._clipBus.addInput(track);
+  }
+
+  _dropShareSound() {
+    if (this._shareOff) this._shareOff();
+    this._shareOff = null; this._shareTrack = null;
+  }
+
+  sharingSound() { return !!this._shareTrack && this._shareTrack.readyState === 'live'; }
 
   _sendVideoWant(peer) { this._dcSendJSON(peer, { type: 'video-want', q: this.audioSettings.incomingVideo }); }
 
@@ -284,6 +299,7 @@ export class VoiceSession extends EventTarget {
   }
 
   _releaseLocalMedia() {
+    this._dropShareSound();
     disposeClipBus(this);
     if (this._localListenTrack) { this._localListenTrack.stop(); this._localListenTrack = null; }
     if (this.localStream) { this.localStream.getTracks().forEach(t => t.stop()); this.localStream = null; }
@@ -369,6 +385,7 @@ export class VoiceSession extends EventTarget {
     if (this._outboundRec) { try { this._outboundRec.rec.stop(); } catch {} this._outboundRec = null; }
     disposeClipBus(this);
     if (this._actx && this._actx.state !== 'closed') { try { this._actx.close(); } catch {} this._actx = null; }
+    this._dropShareSound();
     if (this.cameraStream) { this.cameraStream.getTracks().forEach(t => t.stop()); this.cameraStream = null; }
     if (this.localStream) { this.localStream.getTracks().forEach(t => t.stop()); this.localStream = null; }
     if (this._localListenTrack) { this._localListenTrack.stop(); this._localListenTrack = null; }
@@ -379,6 +396,7 @@ export class VoiceSession extends EventTarget {
     this.roomId = ''; this.channelName = '';
     this.muted = false; this.deafened = false; this.livePlaybackOpen = true;
     this.actor.send({ type: 'done' });
+    this._dropShareSound();
     if (this.cameraStream) { this.cameraStream.getTracks().forEach(t => t.stop()); this.cameraStream = null; }
     this._emit('disconnected', {});
   }
@@ -389,6 +407,7 @@ export class VoiceSession extends EventTarget {
     const want = !!on;
     if (want === !!this.cameraStream) return;
     if (!want) {
+      this._dropShareSound();
       this.cameraStream.getTracks().forEach(t => t.stop());
       this.cameraStream = null;
       for (const [pk, peer] of this.peers) this._detachCamera(peer, pk);
@@ -416,11 +435,13 @@ export class VoiceSession extends EventTarget {
     if (!this.md || typeof this.md.getDisplayMedia !== 'function') { this._emit('media-warning', { message: 'screen sharing is not available in this browser' }); return; }
     if (this.cameraStream) await this.setCamera(false);
     let stream;
-    try { stream = await this.md.getDisplayMedia({ video: screenConstraints(this.audioSettings), audio: false }); }
+    const sound = this.audioSettings.screenAudio;
+    try { stream = await this.md.getDisplayMedia({ video: screenConstraints(this.audioSettings), audio: sound ? { echoCancellation: false, noiseSuppression: false, autoGainControl: false } : false }); }
     catch (e) { this._emit('media-warning', { message: 'screen sharing was not started: ' + e.message }); return; }
     this.cameraStream = stream;
     this.screenSharing = true;
     stream.getVideoTracks()[0].contentHint = this.audioSettings.screenHint;
+    if (sound) this._shareSound(stream.getAudioTracks()[0] || null);
     stream.getVideoTracks()[0].onended = () => { if (this.cameraStream === stream) this.setScreen(false); };
     this._setLocalVideo(true);
     for (const [pk, peer] of this.peers) this._attachCamera(peer, pk);

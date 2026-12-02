@@ -4,7 +4,7 @@ export const VOICE_SETTINGS_FILE_KIND = 'zellous-voice-settings';
 const S = (key, group, label, type, def, extra = {}) => ({ key, group, label, type, default: def, apply: 'live', ...extra });
 
 export const VOICE_SETTINGS = [
-  S('bitrateKbps', 'Capture', 'Bitrate', 'range', 96, { min: 8, max: 510, step: 1, unit: 'kbps', help: 'Opus bitrate you send; your upload is this much per connection. Measured on recorded speech (waveform SNR against what was sent): 48 kbps 12 dB, 96 kbps 21 dB, 128 kbps 24 dB, 192 kbps 28 dB, 256 kbps and above about 30 dB. 510 is the Opus maximum.', apply: 'renegotiate' }),
+  S('bitrateKbps', 'Capture', 'Bitrate', 'range', 96, { min: 8, max: 510, step: 1, unit: 'kbps', help: 'Opus bitrate you send; your upload is this much per connection. Measured on recorded speech (waveform SNR against what was sent): 48 kbps 12 dB, 96 kbps 21 dB, 128 kbps 24 dB, 192 kbps 28 dB, 256 kbps and above about 30 dB. 510 is the Opus maximum. Browsers give no control of Opus complexity.', apply: 'renegotiate' }),
   S('sampleRate', 'Capture', 'Sample rate', 'select', 48000, { options: [[16000, '16 kHz'], [24000, '24 kHz'], [32000, '32 kHz'], [44100, '44.1 kHz'], [48000, '48 kHz (full band)']], help: 'Capture and processing rate. Opus is full band at 48 kHz. Not measured on its own; the figures in this pane use 48 kHz.', apply: 'rejoin' }),
   S('channelMode', 'Capture', 'Channels', 'select', 'stereo', { options: [['mono', 'Mono'], ['stereo', 'Stereo']], help: 'Stereo keeps a stereo microphone and the soundboard in stereo. A mono microphone sent as stereo measured the same quality (SNR 20.4 dB against 21.1 dB mono at 96 kbps) at the same bitrate.', apply: 'rejoin' }),
   S('fec', 'Capture', 'Forward error correction', 'toggle', true, { help: 'Opus in-band FEC repairs single lost packets. No difference could be measured on a loss-free link; it only matters when packets are lost.', apply: 'renegotiate' }),
@@ -15,9 +15,10 @@ export const VOICE_SETTINGS = [
   S('hubStereo', 'Hub', 'Hub stereo', 'toggle', true, { help: 'Applies only while you are the hub. Stereo keeps stereo sources (soundboard, stereo microphones) in stereo; off sends the room mono.', apply: 'renegotiate' }),
   S('hubFec', 'Hub', 'Hub forward error correction', 'toggle', true, { help: 'Applies only while you are the hub. In-band FEC on the relayed streams, whatever each listener asks for.', apply: 'renegotiate' }),
   S('echoCancellation', 'Processing', 'Echo cancellation', 'toggle', true, { help: 'Browser echo canceller on the live microphone track.' }),
-  S('noiseSuppression', 'Processing', 'Noise suppression', 'select', 'browser', { options: [['off', 'Off'], ['browser', 'Browser'], ['rnnoise', 'RNNoise']], help: 'Off sends the raw microphone, Browser uses the built in suppressor, RNNoise uses the neural suppressor shipped with the app. On recorded speech with added room noise RNNoise lowered the noise between words by 25 dB and moved speech by under 0.5 dB; it adds about 10 ms and needs 48 kHz.' }),
+  S('noiseSuppression', 'Processing', 'Noise suppression', 'select', 'browser', { options: [['off', 'Off'], ['browser', 'Browser'], ['rnnoise', 'RNNoise']], help: 'Off sends the raw microphone, Browser uses the built in suppressor, RNNoise uses the neural suppressor shipped with the app. On recorded speech with added room noise RNNoise lowered the noise between words by 25 dB and moved speech by under 0.5 dB; it adds about 10 ms and needs 48 kHz. RNNoise has no strength setting: mixing the raw microphone back in would comb-filter it.' }),
   S('autoGain', 'Processing', 'Automatic gain control', 'toggle', true, { help: 'Browser gain control on the live microphone track.' }),
   S('inputGain', 'Processing', 'Input gain', 'range', 1, { min: 0, max: 4, step: 0.05, unit: 'x', help: 'Multiplier applied to your microphone before it is sent.' }),
+  S('inputLimiter', 'Processing', 'Limit loud input', 'toggle', false, { help: 'A limiter after the input gain, so shouting or a high gain does not clip what others hear.' }),
   S('vadThreshold', 'Processing', 'Voice activity sensitivity', 'range', 0.15, { min: 0, max: 1, step: 0.01, help: 'Level at which voice-activated mode opens. Lower opens on quieter speech.' }),
   S('pttKey', 'Processing', 'Push-to-talk key', 'select', 'Space', { options: [['Space', 'Space'], ['KeyV', 'V'], ['KeyB', 'B'], ['KeyG', 'G'], ['Backquote', 'Backtick'], ['ControlRight', 'Right Ctrl'], ['AltRight', 'Right Alt'], ['ShiftRight', 'Right Shift'], ['F8', 'F8']], help: 'The key you hold to talk. It is ignored while you type in a text field.' }),
   S('pttReleaseMs', 'Processing', 'Push-to-talk release delay', 'range', 150, { min: 0, max: 2000, step: 25, unit: 'ms', help: 'Keeps the microphone open this long after you let go, so the end of a sentence is not clipped.' }),
@@ -34,11 +35,21 @@ export const VOICE_SETTINGS = [
   S('screenResolution', 'Screen share', 'Screen resolution', 'select', 'source', { options: [[720, '720p'], [1080, '1080p'], ['source', 'Native']], help: 'Native keeps the screen size. Smaller saves upload. Discord never receives screen shares: the bridge is audio only.' }),
   S('screenFps', 'Screen share', 'Screen frame rate', 'select', 15, { options: [[5, '5 fps'], [15, '15 fps'], [30, '30 fps'], [60, '60 fps']], help: 'Upper limit on captured frames. Use 30 or 60 for motion, 5 for slides.' }),
   S('screenBitrateKbps', 'Screen share', 'Screen bitrate cap', 'range', 0, { min: 0, max: 8000, step: 50, unit: 'kbps', help: 'Upper limit on your screen upload for each connection. 0 lets the browser decide.' }),
+  S('screenAudio', 'Screen share', 'Share sound with the screen', 'toggle', false, { help: 'Mixed into your voice stream: everyone in the room, and Discord through the bridge, hears it, also while your microphone is muted. Applies to the next share. Some browsers offer sound only for a tab.' }),
   S('screenHint', 'Screen share', 'Optimise screen for', 'select', 'detail', { options: [['detail', 'Detail (text)'], ['motion', 'Motion (video, games)']], help: 'Detail keeps text sharp and drops frames when the link is short; motion keeps frames and lowers sharpness.' }),
   S('incomingVideo', 'Video from others', 'Quality of video you receive', 'select', 'auto', { options: [['auto', 'Automatic'], ['high', 'Full'], ['low', 'Low data (about 150 kbps)']], help: 'Asks whoever sends you video, the hub or a direct peer, to send a smaller picture. A browser running an older version ignores the request.' }),
   S('hubVideoBitrateKbps', 'Hub', 'Hub video cap', 'range', 0, { min: 0, max: 8000, step: 50, unit: 'kbps', help: 'Applies only while you are the room hub: upper limit on each video stream you relay. 0 lets your browser decide. Your upload is about this times the viewers times the cameras.' }),
   S('soundboardVolume', 'Playback', 'Soundboard volume', 'range', 1, { min: 0, max: 1, step: 0.01, unit: 'x', help: 'How loud other people soundboard clips are for you.' }),
   S('playbackQuality', 'Playback', 'Playback quality', 'select', 'balanced', { options: [['interactive', 'Lowest latency'], ['balanced', 'Balanced'], ['playback', 'Highest stability']], help: 'Audio output latency hint for the processing graph.', apply: 'rejoin' }),
+];
+
+const CLEAN = { echoCancellation: true, noiseSuppression: 'browser', autoGain: true };
+const RAW = { echoCancellation: false, noiseSuppression: 'off', autoGain: false };
+export const VOICE_PRESETS = [
+  { id: 'voice', label: 'Voice', help: '64 kbps mono, noise suppression and echo cancellation on, silence not sent.', patch: { bitrateKbps: 64, channelMode: 'mono', dtx: true, fec: true, frameMs: 20, cbr: false, ...CLEAN } },
+  { id: 'music', label: 'Music', help: '256 kbps stereo with all microphone processing off. Use headphones.', patch: { bitrateKbps: 256, channelMode: 'stereo', dtx: false, fec: true, frameMs: 20, cbr: false, ...RAW } },
+  { id: 'lowdata', label: 'Low data', help: '24 kbps mono in 60 ms packets, silence not sent.', patch: { bitrateKbps: 24, channelMode: 'mono', dtx: true, fec: true, frameMs: 60, cbr: false, ...CLEAN } },
+  { id: 'max', label: 'Max', help: '510 kbps stereo, constant bitrate, microphone processing off. Use headphones.', patch: { bitrateKbps: 510, channelMode: 'stereo', dtx: false, fec: true, frameMs: 20, cbr: true, ...RAW } },
 ];
 
 export const BY_KEY = Object.fromEntries(VOICE_SETTINGS.map((s) => [s.key, s]));
