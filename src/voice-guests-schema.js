@@ -12,6 +12,8 @@ export const EDGE_COALESCE_MS = 100;
 export const EDGE_COALESCE_QUIET_MS = 500;
 export const EDGE_COALESCE_MAX_HOLD_MS = 2000;
 export const EDGE_MAX_AGE_MS = 30000;
+export const EDGE_LAG_TOLERANCE_MS = 1500;
+export const EDGE_LAG_WINDOW = 20;
 export const MAX_GUESTS = 99;
 export const MAX_GUEST_NAME = 64;
 const ID_RE = /^[0-9]{1,25}$/;
@@ -64,7 +66,13 @@ export const buildEdgeTags = (roomId, userId, on, ms = Date.now()) => [['r', roo
 export const createGuestStore = () => {
   let roster = { by: null, at: 0, ts: 0, guests: [], eventAt: 0 };
   const edges = new Map();
-  const reset = () => { roster = { by: null, at: 0, ts: 0, guests: [], eventAt: 0 }; edges.clear(); };
+  const lags = [];
+  const reset = () => { roster = { by: null, at: 0, ts: 0, guests: [], eventAt: 0 }; edges.clear(); lags.length = 0; };
+  const lateBy = (edge, now, live) => {
+    const lag = now - edge.at;
+    if (live) { lags.push(lag); if (lags.length > EDGE_LAG_WINDOW) lags.shift(); }
+    return Math.max(0, lag - (lags.length ? Math.min(...lags) : 0) - EDGE_LAG_TOLERANCE_MS);
+  };
   return {
     setRoster(event, parsed, now) {
       if (event.created_at < roster.eventAt) return false;
@@ -73,22 +81,23 @@ export const createGuestStore = () => {
       for (const id of [...edges.keys()]) if (!ids.has(id)) edges.delete(id);
       return true;
     },
-    applyEdge(edge, now) {
+    applyEdge(edge, now, { live = true } = {}) {
       if (now - edge.created > EDGE_MAX_AGE_MS) return false;
       if (!roster.guests.some((g) => g.id === edge.userId)) return false;
       const e = edges.get(edge.userId) || { on: false, at: 0, seen: 0, recent: [], applied: -Infinity, pending: null };
       const lastAt = Math.max(e.at, e.pending ? e.pending.at : 0);
       if (edge.at < lastAt) return false;
+      const late = lateBy(edge, now, live);
       if (e.applied > -Infinity && edge.at - lastAt < EDGE_COALESCE_MS) {
         const since = e.pending ? e.pending.since : now;
-        e.pending = { on: edge.on, at: edge.at, since, due: Math.min(now + EDGE_COALESCE_QUIET_MS, since + EDGE_COALESCE_MAX_HOLD_MS) };
+        e.pending = { on: edge.on, at: edge.at, late, since, due: Math.min(now + EDGE_COALESCE_QUIET_MS, since + EDGE_COALESCE_MAX_HOLD_MS) };
         edges.set(edge.userId, e);
         return false;
       }
       e.recent = e.recent.filter((t) => now - t < 1000);
       if (e.recent.length >= EDGE_MAX_PER_SEC) { edges.set(edge.userId, e); return false; }
       e.recent.push(now);
-      e.on = edge.on; e.at = edge.at; e.seen = now; e.applied = now; e.pending = null;
+      e.on = edge.on; e.at = edge.at; e.seen = now - late; e.applied = now; e.pending = null;
       edges.set(edge.userId, e);
       return true;
     },
@@ -97,7 +106,7 @@ export const createGuestStore = () => {
       for (const e of edges.values()) {
         if (!e.pending || now < e.pending.due) continue;
         if (e.on !== e.pending.on) changed = true;
-        e.on = e.pending.on; e.at = e.pending.at; e.seen = now; e.applied = now; e.pending = null;
+        e.on = e.pending.on; e.at = e.pending.at; e.seen = now - e.pending.late; e.applied = now; e.pending = null;
       }
       return changed;
     },
@@ -115,7 +124,7 @@ export const createGuestStore = () => {
     nextExpiry(now) {
       let next = Infinity;
       for (const e of edges.values()) if (e.pending) next = Math.min(next, e.pending.due);
-      for (const e of edges.values()) if (e.on) next = Math.min(next, e.seen + EDGE_STALE_MS);
+      for (const e of edges.values()) if (e.on && e.seen + EDGE_STALE_MS > now) next = Math.min(next, e.seen + EDGE_STALE_MS);
       if (roster.by) next = Math.min(next, roster.ts + GUESTS_STALE_MS);
       return next === Infinity ? 0 : Math.max(0, next - now);
     },

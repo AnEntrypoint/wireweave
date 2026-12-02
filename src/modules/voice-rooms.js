@@ -10,6 +10,7 @@ export const SOUND_FRESH_MS = 6000;
 export const SPEAKING_FRESH_MS = 6000;
 const SWEEP_MS = 5000;
 const EDGE_SUB = 'edges-';
+const EDGE_CATCH_UP_MS = 4000;
 const PRESENCE_PREFIX = 'zellous-voice:';
 const SOUND_PREFIX = dtag('sound', '');
 const RADIO_PREFIX = dtag('radio', '');
@@ -81,13 +82,13 @@ export const createVoiceRooms = ({ relayPool, auth, roles = null, now = () => Da
     scheduleGuests(room);
   };
 
-  const ingestEdge = (event) => {
+  const ingestEdge = (event, live) => {
     const edge = parseEdge(event);
     if (!edge) return;
     const room = roomOf(edge.roomId);
     if (!room || !room.guests) return;
     if (!mayConfigureRadio(room.serverId, event.pubkey) || room.guests.signer() !== event.pubkey) return;
-    const changed = room.guests.applyEdge(edge, now());
+    const changed = room.guests.applyEdge(edge, now(), { live });
     if (changed) notify('occupants', { serverId: room.serverId, channelName: room.channelName });
     scheduleGuests(room);
   };
@@ -150,12 +151,13 @@ export const createVoiceRooms = ({ relayPool, auth, roles = null, now = () => Da
       if (current && current.key === key) return;
       if (current) for (const id of current.roomIds) if (!ids.includes(id)) { const gone = rooms.get(id); if (gone) clearGuestTimer(gone); rooms.delete(id); }
       const subId = 'voice-rooms-' + String(serverId).slice(0, 40);
-      watches.set(serverId, { serverId, key, roomIds: ids, subId });
+      const watching = { serverId, key, roomIds: ids, subId, caughtUp: false };
+      watches.set(serverId, watching);
       ids.forEach((id, i) => { const kept = rooms.get(id); if (kept) kept.channelName = names[i]; else rooms.set(id, stateOf({ serverId, channelName: names[i], roomId: id })); });
       if (!ids.length) { relayPool.unsubscribe(subId); relayPool.unsubscribe(EDGE_SUB + subId); watches.delete(serverId); stopSweeperIfIdle(); return; }
       const d = ids.flatMap((id) => [PRESENCE_PREFIX + id, dtag('sound', id), dtag('radio', id), guestsDtag(id)]);
       relayPool.subscribe(subId, [{ kinds: [VOICE_ROOMS_KIND], '#d': d, limit: 200 }], onEvent);
-      relayPool.subscribe(EDGE_SUB + subId, [{ kinds: [GUEST_EDGE_KIND], '#r': ids }], ingestEdge);
+      relayPool.subscribe(EDGE_SUB + subId, [{ kinds: [GUEST_EDGE_KIND], '#r': ids }], (event) => ingestEdge(event, watching.caughtUp), relayPool.eoseFromAll(() => { watching.caughtUp = true; }, EDGE_CATCH_UP_MS));
       ensureSweeper();
       notify('occupants', { serverId, channelName: null });
     },
