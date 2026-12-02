@@ -18,6 +18,8 @@ export class Unread extends EventTarget {
     this.counts = {};
     this.pings = {};
     this.pingTest = null;
+    this.seenTest = null;
+    this._counted = new Set();
     this.lastRead = {};
     this.boundaries = {};
     this.activeChannelId = null;
@@ -53,6 +55,17 @@ export class Unread extends EventTarget {
   }
 
   setPingTest(fn) { this.pingTest = typeof fn === 'function' ? fn : null; }
+
+  setSeenTest(fn) { this.seenTest = typeof fn === 'function' ? fn : null; }
+
+  catchUp(channelId) {
+    if (!channelId || !this.serverId || !(this.counts[channelId] || this.pings[channelId])) return;
+    this.counts[channelId] = 0;
+    this.pings[channelId] = 0;
+    this.lastRead[this._lk(channelId)] = Math.max(this.lastRead[this._lk(channelId)] || 0, nowSec());
+    this._save();
+    this._emit();
+  }
 
   countsFor() { return { ...this.counts }; }
 
@@ -105,6 +118,7 @@ export class Unread extends EventTarget {
     this.serverId = serverId;
     this.counts = {};
     this.pings = {};
+    this._counted = new Set();
     this.hexToChannel = new Map();
     const hexes = [];
     for (const c of text) {
@@ -136,7 +150,7 @@ export class Unread extends EventTarget {
     const hex = tags.find((t) => t[0] === 'e')?.[1];
     const channelId = hex && this.hexToChannel.get(hex);
     if (!channelId) return;
-    if (channelId === this.activeChannelId) {
+    if (channelId === this.activeChannelId && (!this.seenTest || this.seenTest())) {
       if ((event.created_at || 0) > (this.lastRead[this._lk(channelId)] || 0)) {
         this.lastRead[this._lk(channelId)] = event.created_at;
         this._save();
@@ -145,8 +159,13 @@ export class Unread extends EventTarget {
     }
     if ((event.created_at || 0) <= (this.lastRead[this._lk(channelId)] || 0)) return;
     if (event.pubkey === this.auth.pubkey) return;
+    if (this._counted.has(event.id)) return;
+    this._counted.add(event.id);
     this.counts[channelId] = (this.counts[channelId] || 0) + 1;
-    if (this.pingTest && event.pubkey !== this.auth.pubkey && this.pingTest(event)) this.pings[channelId] = (this.pings[channelId] || 0) + 1;
+    if (this.pingTest && this.pingTest(event)) {
+      this.pings[channelId] = (this.pings[channelId] || 0) + 1;
+      this.dispatchEvent(new CustomEvent('ping', { detail: { channelId, event } }));
+    }
     this._emit();
   }
 }
