@@ -183,6 +183,7 @@ export class VoiceSession extends EventTarget {
     if (!track) { this._emit('media-warning', { message: 'the screen is shared without sound: the browser gave none for that choice' }); return; }
     if (!this._clipBus) { this._emit('media-warning', { message: 'the screen is shared without sound: join with a microphone to mix it in' }); return; }
     this._shareTrack = track;
+    track.enabled = !this.muted;
     this._shareOff = this._clipBus.addInput(track);
   }
 
@@ -405,8 +406,10 @@ export class VoiceSession extends EventTarget {
 
   async setCamera(on) {
     const want = !!on;
+    if (want && this.screenSharing) await this.setScreen(false);
     if (want === !!this.cameraStream) return;
     if (!want) {
+      this.screenSharing = false;
       this._dropShareSound();
       this.cameraStream.getTracks().forEach(t => t.stop());
       this.cameraStream = null;
@@ -433,11 +436,11 @@ export class VoiceSession extends EventTarget {
       return;
     }
     if (!this.md || typeof this.md.getDisplayMedia !== 'function') { this._emit('media-warning', { message: 'screen sharing is not available in this browser' }); return; }
-    if (this.cameraStream) await this.setCamera(false);
     let stream;
     const sound = this.audioSettings.screenAudio;
     try { stream = await this.md.getDisplayMedia({ video: screenConstraints(this.audioSettings), audio: sound ? { echoCancellation: false, noiseSuppression: false, autoGainControl: false } : false }); }
     catch (e) { this._emit('media-warning', { message: 'screen sharing was not started: ' + e.message }); return; }
+    if (this.cameraStream) await this.setCamera(false);
     this.cameraStream = stream;
     this.screenSharing = true;
     stream.getVideoTracks()[0].contentHint = this.audioSettings.screenHint;
@@ -448,8 +451,9 @@ export class VoiceSession extends EventTarget {
   }
 
   _setLocalVideo(on) {
-    const local = this.participants.get('local'); if (local) local.hasVideo = on;
-    for (const peer of this.peers.values()) this._dcSendJSON(peer, { type: 'video', on: !!on });
+    const screen = !!on && this.screenSharing;
+    const local = this.participants.get('local'); if (local) { local.hasVideo = on; local.screen = screen; }
+    for (const peer of this.peers.values()) this._dcSendJSON(peer, { type: 'video', on: !!on, screen });
     this._emit('local-video', { stream: on ? this.cameraStream : null });
     this._emit('participants', { list: this.getParticipants() });
   }
@@ -471,10 +475,13 @@ export class VoiceSession extends EventTarget {
     this._renegotiate(peerPubkey, peer);
   }
 
-  _setRemoteVideo(peerPubkey, on) {
+  _setRemoteVideo(peerPubkey, on, screen) {
     const p = this.participants.get('nostr-' + peerPubkey.slice(0, 12));
-    if (!p || !!p.hasVideo === on) return;
+    if (!p) return;
+    const isScreen = screen === undefined ? !!p.screen : screen;
+    if (!!p.hasVideo === on && !!p.screen === isScreen) return;
     p.hasVideo = on;
+    p.screen = isScreen;
     this._emit('participants', { list: this.getParticipants() });
   }
 
@@ -485,6 +492,7 @@ export class VoiceSession extends EventTarget {
     if (this.localStream) this.localStream.getAudioTracks().forEach(t => t.enabled = !this.muted);
 
     if (this._localListenTrack) this._localListenTrack.enabled = true;
+    if (this._shareTrack) this._shareTrack.enabled = !this.muted;
     const local = this.participants.get('local'); if (local) local.isMuted = this.muted;
     this._noteLocalSpeaking();
     if (this.muted) this._localActivityClear();
@@ -689,8 +697,18 @@ export class VoiceSession extends EventTarget {
     dc.binaryType = 'arraybuffer';
     peer._dcInbox = new Map();
     dc.onmessage = (e) => this._dcOnMessage(e.data, peer, peerPubkey);
-    dc.onopen = () => { if (this.audioSettings.incomingVideo !== 'auto') this._sendVideoWant(peer); this._emit('dc-open', { peerPubkey }); };
+    dc.onopen = () => { if (this.audioSettings.incomingVideo !== 'auto') this._sendVideoWant(peer); this._sendVideoState(peer, peerPubkey); this._emit('dc-open', { peerPubkey }); };
     dc.onclose = () => this._emit('dc-close', { peerPubkey });
+  }
+
+  _sendVideoState(peer, peerPubkey) {
+    if (this.cameraStream) {
+      const track = this.cameraStream.getVideoTracks()[0];
+      if (peer.pc && !peer.pc.getSenders().some((s) => s.track === track)) this._attachCamera(peer, peerPubkey);
+      this._dcSendJSON(peer, { type: 'video', on: true, screen: this.screenSharing });
+    }
+    if (this.sfu.hub !== this.auth.pubkey) return;
+    for (const [pk, other] of this.peers) if (pk !== peerPubkey && other.videoOn) this._dcSendJSON(peer, { type: 'video', on: true, screen: !!other.videoScreen, src: pk });
   }
 
   _dcSendJSON(peer, obj) {
@@ -728,10 +746,10 @@ export class VoiceSession extends EventTarget {
       else if (obj.type === 'video-want') { if (VIDEO_WANTS.includes(obj.q)) { peer.videoWant = obj.q; applyPeerVideo(this, peer); } }
       else if (obj.type === 'video') {
         const source = obj.src && this.sfu.hub === peerPubkey ? obj.src : peerPubkey;
-        if (source === peerPubkey) peer.videoOn = !!obj.on;
-        this._setRemoteVideo(source, !!obj.on);
+        if (source === peerPubkey) { peer.videoOn = !!obj.on; peer.videoScreen = !!obj.screen; }
+        this._setRemoteVideo(source, !!obj.on, !!obj.screen);
         if (source === peerPubkey && this.sfu.hub === this.auth.pubkey) {
-          for (const [pk, other] of this.peers) if (pk !== peerPubkey) this._dcSendJSON(other, { type: 'video', on: !!obj.on, src: peerPubkey });
+          for (const [pk, other] of this.peers) if (pk !== peerPubkey) this._dcSendJSON(other, { type: 'video', on: !!obj.on, screen: !!obj.screen, src: peerPubkey });
           this._sfuRelayAll();
         }
       }
