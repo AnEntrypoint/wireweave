@@ -11,6 +11,22 @@ const BLOSSOM_SERVERS = [
   'https://nostrcheck.me'
 ];
 
+const cancelled = () => Object.assign(new Error('upload cancelled'), { name: 'AbortError' });
+
+const putWithProgress = (url, file, headers, onProgress, signal) => new Promise((resolve, reject) => {
+  const xhr = new XMLHttpRequest();
+  xhr.open('PUT', url);
+  for (const [k, v] of Object.entries(headers)) xhr.setRequestHeader(k, v);
+  const abort = () => xhr.abort();
+  const done = (fn, value) => { if (signal) signal.removeEventListener('abort', abort); fn(value); };
+  xhr.upload.onprogress = (e) => { if (e.lengthComputable) onProgress({ sent: e.loaded, total: e.total }); };
+  xhr.onload = () => done(resolve, { ok: xhr.status >= 200 && xhr.status < 300, status: xhr.status, json: async () => JSON.parse(xhr.responseText) });
+  xhr.onerror = () => done(reject, new Error('network error'));
+  xhr.onabort = () => done(reject, cancelled());
+  if (signal) signal.addEventListener('abort', abort);
+  xhr.send(file);
+});
+
 const hashFile = async (file) => {
   const buf = await file.arrayBuffer();
   const h = await crypto.subtle.digest('SHA-256', buf);
@@ -37,12 +53,12 @@ export class Media {
     return { header: 'Nostr ' + btoa(bin), hash };
   }
 
-  async _uploadBlossom(file, serverUrl) {
+  async _uploadBlossom(file, serverUrl, { onProgress = null, signal = null } = {}) {
     const { header } = await this._genAuth(file);
-    const res = await fetch(serverUrl + '/upload', {
-      method: 'PUT', body: file,
-      headers: { Authorization: header, 'Content-Type': file.type || 'application/octet-stream' }
-    });
+    const headers = { Authorization: header, 'Content-Type': file.type || 'application/octet-stream' };
+    const res = onProgress && typeof XMLHttpRequest === 'function'
+      ? await putWithProgress(serverUrl + '/upload', file, headers, onProgress, signal)
+      : await fetch(serverUrl + '/upload', { method: 'PUT', body: file, headers, signal });
     if (!res.ok) throw new Error('status ' + res.status);
     const data = await res.json();
     const url = data.url || (data.content && JSON.parse(data.content).url);
@@ -71,11 +87,12 @@ export class Media {
     throw new Error('the host ' + parsed.host + ' refused to delete the file (status ' + res.status + ')');
   }
 
-  async upload(file) {
+  async upload(file, opts = {}) {
     const errors = [];
     for (const srv of this.servers) {
-      try { return { url: await this._uploadBlossom(file, srv), type: file.type, name: file.name, size: file.size }; }
-      catch (e) { errors.push(srv + ': ' + e.message); }
+      if (opts.signal && opts.signal.aborted) throw cancelled();
+      try { return { url: await this._uploadBlossom(file, srv, opts), type: file.type, name: file.name, size: file.size }; }
+      catch (e) { if (opts.signal && opts.signal.aborted) throw cancelled(); errors.push(srv + ': ' + e.message); }
     }
     throw new Error('upload failed: ' + errors.join('; '));
   }
@@ -130,10 +147,11 @@ export class Media {
 
   extractUrls(text) { return text ? (text.match(/https?:\/\/[^\s<>"]+/g) || []) : []; }
 
-  async sendMedia(file, { channelId, serverId }) {
+  async sendMedia(file, { channelId, serverId, onProgress = null, signal = null }) {
     if (file.size > MAX_UPLOAD_BYTES) throw new Error('file is ' + mb(file.size) + ' MB — the limit is ' + mb(MAX_UPLOAD_BYTES) + ' MB');
     const chanHex = await hexChannelId(channelId, serverId);
-    const result = await this.upload(file);
+    const result = await this.upload(file, { onProgress, signal });
+    if (signal && signal.aborted) throw cancelled();
     const imetaTag = ['imeta', 'url ' + result.url, 'm ' + result.type];
     if (result.size) imetaTag.push('size ' + result.size);
     const signed = await this.auth.sign({
