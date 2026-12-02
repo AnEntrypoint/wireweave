@@ -8,6 +8,7 @@ export * as voiceGuestsSchema from './voice-guests-schema.js';
 export * as dmFile from './dm-file.js';
 export * as voiceSettings from './voice-settings.js';
 export * as voiceQuality from './voice-quality.js';
+export * as mentions from './mentions.js';
 export { Soundboard, createSoundboard } from './soundboard.js';
 export { createClipBus } from './clip-bus.js';
 export { builtinClips, pcmToWav } from './soundboard-builtin.js';

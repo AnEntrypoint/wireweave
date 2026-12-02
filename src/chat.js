@@ -1,3 +1,4 @@
+import { buildMentionTags, mentionTagsOf } from './mentions.js';
 import { joinContent, greetingFor } from './membership.js';
 import { hexChannelId } from './channel-hex.js';
 import { safeImageUrl } from './account.js';
@@ -78,7 +79,7 @@ export class Chat extends EventTarget {
     return this._sendTimes[0] + this.rateLimitWindowMs - now;
   }
 
-  async send(content, { announcement = false, replyTo = null, previews = [], _ctx = null, _queued = false } = {}) {
+  async send(content, { announcement = false, replyTo = null, previews = [], mentions = [], _ctx = null, _queued = false } = {}) {
     const { channelId, serverId, channelType } = _ctx || this.getChannelContext();
     if (!this.auth.isLoggedIn()) {
       this._emit('send-blocked', { reason: 'not-signed-in' });
@@ -116,7 +117,7 @@ export class Chat extends EventTarget {
         const wait = this.rateLimitRetryAfterMs();
         if (wait > 0) await new Promise((r) => setTimeout(r, wait));
         this._rateQueued--;
-        return this.send(content, { announcement, replyTo, previews, _ctx: ctx, _queued: true });
+        return this.send(content, { announcement, replyTo, previews, mentions, _ctx: ctx, _queued: true });
       });
       return this._rateChain;
     }
@@ -124,6 +125,7 @@ export class Chat extends EventTarget {
     const chanHex = await hexChannelId(channelId, serverId);
     const tags = [['e', chanHex, '', 'root']];
     if (replyTo?.id) tags.push(['e', replyTo.id, '', 'reply']);
+    tags.push(...buildMentionTags(mentions));
     if (isAnnouncementPost) tags.push(['t', 'announcement']);
     for (const p of previews.slice(0, 3)) tags.push(['preview', p.url, String(p.title || '').slice(0, 120), String(p.description || '').slice(0, 240), p.image || '']);
     let template = { kind: 42, created_at: Math.floor(Date.now() / 1000), tags, content: trimmed, pubkey: this.auth.pubkey };
@@ -233,7 +235,7 @@ export class Chat extends EventTarget {
       });
   }
 
-  async editMessage(id, content) {
+  async editMessage(id, content, { mentions = [] } = {}) {
     const msg = this.messages.find((m) => m.id === id);
     const trimmed = String(content || '').trim();
     if (!msg || !trimmed || trimmed === msg.content) return false;
@@ -244,6 +246,7 @@ export class Chat extends EventTarget {
     const originalSec = Math.floor(msg.timestamp / 1000);
     const tags = [['e', chanHex, '', 'root']];
     if (msg.replyTo?.id) tags.push(['e', msg.replyTo.id, '', 'reply']);
+    tags.push(...buildMentionTags(mentions));
     tags.push(['edit', msg.editOf || msg.id, String(originalSec)]);
     const signed = await this.auth.sign({ kind: 42, created_at: Math.max(originalSec, Math.floor(Date.now() / 1000)), tags, content: trimmed, pubkey: this.auth.pubkey });
     this._addMessage({ ...this._eventToMsg(signed), send: { state: 'pending', ok: 0, failed: 0, total: 0, failures: [] } });
@@ -324,10 +327,11 @@ export class Chat extends EventTarget {
     const media = imeta && field('url') ? { url: field('url'), mime: field('m') || '', size: Number(field('size')) || null } : null;
     const previews = (event.tags || []).filter((t) => t[0] === 'preview' && /^https?:\/\//.test(t[1] || '')).slice(0, 3).map((t) => ({ url: t[1], title: String(t[2] || '').slice(0, 120), description: String(t[3] || '').slice(0, 240), image: /^https:\/\//.test(t[4] || '') ? t[4] : '' }));
     const bridgeUser = this._bridgeUserOf(event, tTags);
+    const mentioned = mentionTagsOf(event.tags);
     const editTag = (event.tags || []).find((t) => t[0] === 'edit' && t[1]);
     const originalSec = editTag ? Number(editTag[2]) : 0;
     const edit = originalSec > 0 && originalSec <= event.created_at ? { edited: true, editOf: editTag[1], editedAt: event.created_at * 1000 } : null;
-    return { ...(edit || {}), id: event.id, type: 'text', userId: event.pubkey, ...(bridgeUser ? { bridgeUser } : {}), content: event.content, timestamp: (edit ? originalSec : event.created_at) * 1000, tags: tTags, replyTo, ...(media ? { media } : {}), ...(previews.length ? { previews } : {}) };
+    return { ...(edit || {}), id: event.id, type: 'text', userId: event.pubkey, ...(bridgeUser ? { bridgeUser } : {}), content: event.content, timestamp: (edit ? originalSec : event.created_at) * 1000, tags: tTags, replyTo, ...(media ? { media } : {}), ...(previews.length ? { previews } : {}), ...(mentioned.length ? { mentions: mentioned } : {}) };
   }
 
   _addMessage(msg) {
