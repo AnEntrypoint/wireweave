@@ -91,6 +91,7 @@ export const createWireweave = ({
   const account = createAccount({ relayPool: pool, auth, presence, mutes, chat, nostrTools, storage, prefsIO });
 
   let previousServerId = null;
+  const watchJoined = () => unread.watchServers((servers.servers || []).map((s) => s.id));
   const servers = createServers({
     relayPool: pool, auth, storage,
     onSwitch: async (serverId) => {
@@ -129,6 +130,8 @@ export const createWireweave = ({
       }
     }
   });
+
+  servers.addEventListener('updated', watchJoined);
 
   let voice = null;
   const ensureVoice = ({ serverId, displayName, onAudioTrack, onVideoTrack, stableRelay = false, bridge = false }) => {

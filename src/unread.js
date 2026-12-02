@@ -1,4 +1,11 @@
 import { hexChannelId } from './channel-hex.js';
+import { dtag } from './dtag.js';
+import { normalizeChannelData } from './channels-normalize.js';
+
+const BACKGROUND_DEBOUNCE_MS = 800;
+const BACKGROUND_LIMIT = 500;
+const UNLISTED_CHANNELS = ['general', 'announcements'];
+const ownerOf = (serverId) => String(serverId).split(':')[0].toLowerCase();
 
 const nowSec = () => Math.floor(Date.now() / 1000);
 const HISTORY_SEC = 7 * 24 * 3600;
@@ -26,7 +33,102 @@ export class Unread extends EventTarget {
     this.serverId = null;
     this.hexToChannel = new Map();
     this._emitTimer = null;
+    this._others = [];
+    this._otherChannels = new Map();
+    this._otherCounts = new Map();
+    this._otherHex = new Map();
+    this._otherSeen = new Set();
+    this._otherKey = '';
+    this._otherTimer = null;
     this._load();
+  }
+
+  watchServers(serverIds) {
+    this._others = [...new Set(serverIds || [])].filter((id) => /^[0-9a-f]{64}:/.test(id));
+    this._rewatch();
+  }
+
+  _rewatch() {
+    const ids = this._others.filter((id) => id !== this.serverId).sort();
+    const key = ids.join(',');
+    if (key === this._otherKey) return;
+    this._otherKey = key;
+    this.pool.unsubscribe('unread-others-channels');
+    this.pool.unsubscribe('unread-others');
+    clearTimeout(this._otherTimer);
+    this._otherChannels = new Map();
+    this._otherCounts = new Map();
+    this._otherHex = new Map();
+    this._otherSeen = new Set();
+    this._emit();
+    if (!ids.length) return;
+    const byTag = new Map(ids.map((id) => [dtag('channels', id), id]));
+    const stamps = new Map();
+    this.pool.subscribe('unread-others-channels',
+      [{ kinds: [30078], authors: [...new Set(ids.map(ownerOf))], '#d': [...byTag.keys()] }],
+      (event) => {
+        const serverId = byTag.get((event.tags || []).find((t) => t[0] === 'd')?.[1]);
+        if (!serverId || event.pubkey !== ownerOf(serverId) || event.created_at < (stamps.get(serverId) || 0)) return;
+        stamps.set(serverId, event.created_at);
+        let data; try { data = JSON.parse(event.content); } catch { return; }
+        if (!data || !Array.isArray(data.channels) || !Array.isArray(data.categories)) return;
+        this._otherChannels.set(serverId, normalizeChannelData(data).channels.filter((c) => c && c.id && c.type !== 'voice').map((c) => c.id));
+        this._scheduleOthers(ids, key);
+      },
+      this.pool.eoseFromAll(() => this._scheduleOthers(ids, key), 4000));
+  }
+
+  _scheduleOthers(ids, key) {
+    clearTimeout(this._otherTimer);
+    this._otherTimer = setTimeout(() => { this._subscribeOthers(ids, key); }, BACKGROUND_DEBOUNCE_MS);
+  }
+
+  async _subscribeOthers(ids, key) {
+    const hexes = new Map();
+    let since = nowSec();
+    for (const serverId of ids) {
+      for (const channelId of this._otherChannels.get(serverId) || UNLISTED_CHANNELS) {
+        hexes.set(await hexChannelId(channelId, serverId), { serverId, channelId });
+        const read = this.lastRead[serverId + '|' + channelId] || nowSec() - HISTORY_SEC;
+        if (read < since) since = read;
+      }
+    }
+    if (key !== this._otherKey || !hexes.size) return;
+    this._otherHex = hexes;
+    this._otherCounts = new Map();
+    this._otherSeen = new Set();
+    this.pool.unsubscribe('unread-others');
+    this.pool.subscribe('unread-others', [{ kinds: [42], '#e': [...hexes.keys()], since, limit: BACKGROUND_LIMIT }], (event) => this._onOtherEvent(event));
+    this._emit();
+  }
+
+  _onOtherEvent(event) {
+    const tags = event.tags || [];
+    const at = this._otherHex.get(tags.find((t) => t[0] === 'e')?.[1]);
+    if (!at || event.pubkey === this.auth.pubkey || tags.some((t) => t[0] === 'edit') || this._otherSeen.has(event.id)) return;
+    if ((event.created_at || 0) <= (this.lastRead[at.serverId + '|' + at.channelId] || 0)) return;
+    this._otherSeen.add(event.id);
+    const key = at.serverId + '|' + at.channelId;
+    const entry = this._otherCounts.get(key) || { ...at, unread: 0, pings: 0 };
+    entry.unread += 1;
+    if (this.pingTest && this.pingTest(event)) {
+      entry.pings += 1;
+      this.dispatchEvent(new CustomEvent('ping', { detail: { ...at, event } }));
+    }
+    this._otherCounts.set(key, entry);
+    this._emit();
+  }
+
+  otherCounts() { return [...this._otherCounts.values()].map((e) => ({ ...e })); }
+
+  markServerRead(serverId) {
+    if (!serverId) return;
+    const now = nowSec();
+    if (serverId === this.serverId) { for (const channelId of this.hexToChannel.values()) this.markRead(channelId); return; }
+    for (const at of this._otherHex.values()) if (at.serverId === serverId) this.lastRead[serverId + '|' + at.channelId] = now;
+    for (const [key, entry] of this._otherCounts) if (entry.serverId === serverId) this._otherCounts.delete(key);
+    this._save();
+    this._emit();
   }
 
   _lk(channelId) { return this.serverId + '|' + channelId; }
@@ -113,7 +215,7 @@ export class Unread extends EventTarget {
     if (!text.length) return this.stop();
     const startKey = serverId + '|' + text.map((c) => c.id).sort().join(',');
     if (this.serverId === serverId && this._startKey === startKey) return;
-    this.stop();
+    this.stop({ rewatch: false });
     this._startKey = startKey;
     this.serverId = serverId;
     this.counts = {};
@@ -132,17 +234,19 @@ export class Unread extends EventTarget {
       const lr = this.lastRead[this._lk(c.id)] || now - HISTORY_SEC;
       if (lr < since) since = lr;
     }
+    this._rewatch();
     this.pool.subscribe('unread-' + serverId,
       [{ kinds: [42], '#e': hexes, since, limit: HISTORY_LIMIT }],
       (event) => this._onEvent(event));
     this._emit();
   }
 
-  stop() {
+  stop({ rewatch = true } = {}) {
     this._startKey = null;
     if (this.serverId) this.pool.unsubscribe('unread-' + this.serverId);
     this.serverId = null;
     this.hexToChannel = new Map();
+    if (rewatch) this._rewatch();
   }
 
   _onEvent(event) {
