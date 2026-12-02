@@ -38,6 +38,10 @@ const PROFILE_BATCH_MAX = 40;
 const PROFILE_LIVE_MAX = 150;
 const PROFILE_EOSE_WAIT_MS = 4000;
 
+const supersedes = (edit, other) => edit.edited && other.userId === edit.userId && (other.id === edit.editOf || (other.edited && other.editOf === edit.editOf && other.editedAt < edit.editedAt));
+
+export const applyEdits = (list) => list.filter((m) => !list.some((e) => e !== m && supersedes(e, m)));
+
 export class Chat extends EventTarget {
   constructor({ relayPool, auth, getChannelContext = () => ({ channelId: null, serverId: '' }), isAdmin = () => false, isRoleOf = () => 'member', bans = null, mutes = null, getEventHash = null, powDifficulty = 0, getNick = null, isServerDeleted = () => false }) {
     super();
@@ -198,8 +202,8 @@ export class Chat extends EventTarget {
         const known = new Set(collected.map((m) => m.id));
         const merged = [...collected, ...this.messages.filter((m) => !known.has(m.id) && !this.deletedIds.has(m.id))];
         merged.sort((a, b) => a.timestamp - b.timestamp);
-        this.messages = merged;
-        this._emit('messages', { list: merged });
+        this.messages = applyEdits(merged);
+        this._emit('messages', { list: this.messages });
       });
     for (const ev of (this.pool.outboxEvents ? this.pool.outboxEvents() : [])) {
       if (ev.kind !== 42 || ev.pubkey !== this.auth.pubkey || !(ev.tags || []).some((t) => t[0] === 'e' && t[1] === chanHex)) continue;
@@ -227,6 +231,34 @@ export class Chat extends EventTarget {
         this.deletedIds.add(targetId);
         if (target) { this.messages = this.messages.filter((m) => m.id !== targetId); this._emit('messages', { list: this.messages }); }
       });
+  }
+
+  async editMessage(id, content) {
+    const msg = this.messages.find((m) => m.id === id);
+    const trimmed = String(content || '').trim();
+    if (!msg || !trimmed || trimmed === msg.content) return false;
+    if (msg.userId !== this.auth.pubkey) throw new Error('Only the author can edit a message');
+    const { channelId, serverId } = this.getChannelContext();
+    if (!channelId || !serverId) throw new Error('Channels are still loading, try again in a moment');
+    const chanHex = await hexChannelId(channelId, serverId);
+    const originalSec = Math.floor(msg.timestamp / 1000);
+    const tags = [['e', chanHex, '', 'root']];
+    if (msg.replyTo?.id) tags.push(['e', msg.replyTo.id, '', 'reply']);
+    tags.push(['edit', msg.editOf || msg.id, String(originalSec)]);
+    const signed = await this.auth.sign({ kind: 42, created_at: Math.max(originalSec, Math.floor(Date.now() / 1000)), tags, content: trimmed, pubkey: this.auth.pubkey });
+    this._addMessage({ ...this._eventToMsg(signed), send: { state: 'pending', ok: 0, failed: 0, total: 0, failures: [] } });
+    this.pool.publish(signed);
+    const retire = await this.auth.sign({ kind: 5, created_at: Math.floor(Date.now() / 1000), tags: [['e', id]], content: 'replaced by an edit' });
+    this.pool.publish(retire);
+    this._retire(id);
+    return signed.id;
+  }
+
+  _retire(id) {
+    (this.deletedIds = this.deletedIds || new Set()).add(id);
+    if (!this.messages.some((m) => m.id === id)) return;
+    this.messages = this.messages.filter((m) => m.id !== id);
+    this._emit('messages', { list: this.messages });
   }
 
   async deleteMessage(id) {
@@ -292,7 +324,10 @@ export class Chat extends EventTarget {
     const media = imeta && field('url') ? { url: field('url'), mime: field('m') || '', size: Number(field('size')) || null } : null;
     const previews = (event.tags || []).filter((t) => t[0] === 'preview' && /^https?:\/\//.test(t[1] || '')).slice(0, 3).map((t) => ({ url: t[1], title: String(t[2] || '').slice(0, 120), description: String(t[3] || '').slice(0, 240), image: /^https:\/\//.test(t[4] || '') ? t[4] : '' }));
     const bridgeUser = this._bridgeUserOf(event, tTags);
-    return { id: event.id, type: 'text', userId: event.pubkey, ...(bridgeUser ? { bridgeUser } : {}), content: event.content, timestamp: event.created_at * 1000, tags: tTags, replyTo, ...(media ? { media } : {}), ...(previews.length ? { previews } : {}) };
+    const editTag = (event.tags || []).find((t) => t[0] === 'edit' && t[1]);
+    const originalSec = editTag ? Number(editTag[2]) : 0;
+    const edit = originalSec > 0 && originalSec <= event.created_at ? { edited: true, editOf: editTag[1], editedAt: event.created_at * 1000 } : null;
+    return { ...(edit || {}), id: event.id, type: 'text', userId: event.pubkey, ...(bridgeUser ? { bridgeUser } : {}), content: event.content, timestamp: (edit ? originalSec : event.created_at) * 1000, tags: tTags, replyTo, ...(media ? { media } : {}), ...(previews.length ? { previews } : {}) };
   }
 
   _addMessage(msg) {
@@ -305,6 +340,8 @@ export class Chat extends EventTarget {
       }
       return;
     }
+    if (this.messages.some((m) => m.userId === msg.userId && m.edited && (m.editOf === msg.id || (msg.edited && m.editOf === msg.editOf && m.editedAt >= msg.editedAt)))) return;
+    if (msg.edited) this.messages = this.messages.filter((m) => !(m.userId === msg.userId && (m.id === msg.editOf || (m.editOf === msg.editOf && m.editedAt < msg.editedAt))));
     const pendingBy = this._pendingDeletes?.get(msg.id);
     if (pendingBy !== undefined) {
       this._pendingDeletes.delete(msg.id);
