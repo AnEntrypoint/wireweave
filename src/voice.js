@@ -1,7 +1,8 @@
 import { replaceableTs } from './dtag.js';
 import { readLinkStats } from './voice-stats.js';
 import { qualityDtag, normalizeQuality, buildQualityContent, mayChangeQuality, resolveHubConfig, mungeRemoteOpus } from './voice-quality.js';
-import { VOICE_SETTINGS, BY_KEY, voiceDefaults, clampSetting, opusFmtp, RENEGOTIATE_KEYS, HUB_KEYS } from './voice-settings.js';
+import { VOICE_SETTINGS, BY_KEY, voiceDefaults, clampSetting, opusFmtp, RENEGOTIATE_KEYS, HUB_KEYS, VIDEO_WANTS } from './voice-settings.js';
+import { CAMERA_KEYS, SCREEN_KEYS, VIDEO_SENDER_KEYS, cameraConstraints, screenConstraints, applyPeerVideo, applyAllVideo, constrainLiveVideo, replaceCamera } from './voice-video.js';
 import { buildClipBus, disposeClipBus, outStream, playClip, clipReadiness, replaceMic } from './voice-clips.js';
 import { createStreamTap } from './vad/stream-tap.js';
 import { deriveRoomId } from './voice-room-id.js';
@@ -131,6 +132,8 @@ export class VoiceSession extends EventTarget {
 
   switchInput(deviceId) { return replaceMic(this, deviceId); }
 
+  switchCamera(deviceId) { return replaceCamera(this, deviceId); }
+
   _micConstraints() {
     return {
       echoCancellation: this.echoCancellation, noiseSuppression: this.noiseSuppression, autoGainControl: this.autoGainControl,
@@ -167,10 +170,15 @@ export class VoiceSession extends EventTarget {
     if (changed.has('jitterBufferMs')) this._applyPlayoutAll();
     if (changed.has('echoCancellation') || changed.has('noiseSuppression') || changed.has('autoGain')) this._applyLiveConstraints();
     if (changed.has('inputGain') && this._clipBus) this._clipBus.setMicGain(next.inputGain);
+    if ((this.screenSharing ? SCREEN_KEYS : CAMERA_KEYS).some((k) => changed.has(k))) constrainLiveVideo(this);
+    if (VIDEO_SENDER_KEYS.some((k) => changed.has(k))) { this._codecWarned = null; applyAllVideo(this); }
+    if (changed.has('incomingVideo')) for (const peer of this.peers.values()) this._sendVideoWant(peer);
     if ([...changed].some((k) => RENEGOTIATE_KEYS.includes(k) && BY_KEY[k].apply === 'renegotiate')) for (const [pk, peer] of this.peers) if (peer.pc) this._renegotiate(pk, peer);
     this._emit('audio-settings', { changed: [...changed], settings: next });
     return [...changed];
   }
+
+  _sendVideoWant(peer) { this._dcSendJSON(peer, { type: 'video-want', q: this.audioSettings.incomingVideo }); }
 
   _isHub() { return !!this.sfu.hub && this.sfu.hub === this.auth.pubkey; }
 
@@ -388,7 +396,7 @@ export class VoiceSession extends EventTarget {
       return;
     }
     let stream;
-    try { stream = await this.md.getUserMedia({ video: { width: { ideal: 640 }, height: { ideal: 360 } } }); }
+    try { stream = await this.md.getUserMedia({ video: cameraConstraints(this.audioSettings, this.videoDeviceId || null) }); }
     catch (e) { this._emit('media-warning', { message: 'camera unavailable: ' + e.message }); return; }
     this.cameraStream = stream;
     const track = stream.getVideoTracks()[0];
@@ -408,10 +416,11 @@ export class VoiceSession extends EventTarget {
     if (!this.md || typeof this.md.getDisplayMedia !== 'function') { this._emit('media-warning', { message: 'screen sharing is not available in this browser' }); return; }
     if (this.cameraStream) await this.setCamera(false);
     let stream;
-    try { stream = await this.md.getDisplayMedia({ video: { frameRate: 15 }, audio: false }); }
+    try { stream = await this.md.getDisplayMedia({ video: screenConstraints(this.audioSettings), audio: false }); }
     catch (e) { this._emit('media-warning', { message: 'screen sharing was not started: ' + e.message }); return; }
     this.cameraStream = stream;
     this.screenSharing = true;
+    stream.getVideoTracks()[0].contentHint = this.audioSettings.screenHint;
     stream.getVideoTracks()[0].onended = () => { if (this.cameraStream === stream) this.setScreen(false); };
     this._setLocalVideo(true);
     for (const [pk, peer] of this.peers) this._attachCamera(peer, pk);
@@ -659,7 +668,7 @@ export class VoiceSession extends EventTarget {
     dc.binaryType = 'arraybuffer';
     peer._dcInbox = new Map();
     dc.onmessage = (e) => this._dcOnMessage(e.data, peer, peerPubkey);
-    dc.onopen = () => this._emit('dc-open', { peerPubkey });
+    dc.onopen = () => { if (this.audioSettings.incomingVideo !== 'auto') this._sendVideoWant(peer); this._emit('dc-open', { peerPubkey }); };
     dc.onclose = () => this._emit('dc-close', { peerPubkey });
   }
 
@@ -695,6 +704,7 @@ export class VoiceSession extends EventTarget {
         noteHeartbeat(linkOf(peer), Date.now(), Date.now() >= (this.sfu.calmAt || 0));
         if (obj.relays) for (const [streamId, src] of Object.entries(obj.relays)) if (!peer.relayMap?.has(streamId)) this._noteRelay(peer, peerPubkey, streamId, src);
       }
+      else if (obj.type === 'video-want') { if (VIDEO_WANTS.includes(obj.q)) { peer.videoWant = obj.q; applyPeerVideo(this, peer); } }
       else if (obj.type === 'video') {
         const source = obj.src && this.sfu.hub === peerPubkey ? obj.src : peerPubkey;
         if (source === peerPubkey) peer.videoOn = !!obj.on;
@@ -941,7 +951,7 @@ export class VoiceSession extends EventTarget {
   _wirePeer(peer, peerPubkey, fsmActor, isOfferer) {
     const pc = peer.pc;
     pc.oniceconnectionstatechange = () => this._dbg('ice', { peer: peerPubkey.slice(0, 6), state: pc.iceConnectionState });
-    pc.onsignalingstatechange = () => { if (pc.signalingState === 'stable' && peer._renegotiate) { peer._renegotiate = false; this._renegotiate(peerPubkey, peer); } };
+    pc.onsignalingstatechange = () => { if (pc.signalingState !== 'stable') return; applyPeerVideo(this, peer); if (peer._renegotiate) { peer._renegotiate = false; this._renegotiate(peerPubkey, peer); } };
     pc.ontrack = (ev) => {
       const stream = ev.streams[0] || new MediaStream([ev.track]);
       this._dbg('track', { peer: peerPubkey.slice(0, 6), kind: ev.track.kind, stream: stream.id.slice(0, 6), direct: !(ev.track.kind === 'audio' && peer.remoteStream && stream.id !== peer.remoteStream.id), mapped: peer.relayMap?.has(stream.id) || false });

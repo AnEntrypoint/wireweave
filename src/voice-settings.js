@@ -25,6 +25,18 @@ export const VOICE_SETTINGS = [
   S('limiter', 'Playback', 'Limiter on boosted audio', 'toggle', true, { help: 'Prevents clipping when a volume is raised above 100 percent.' }),
   S('limiterThresholdDb', 'Playback', 'Limiter threshold', 'range', -3, { min: -24, max: 0, step: 1, unit: 'dB', help: 'Level where the limiter starts to act.' }),
   S('jitterBufferMs', 'Playback', 'Jitter buffer target', 'range', 60, { min: 0, max: 500, step: 5, unit: 'ms', help: 'Playout delay target; it is added to the delay you hear. Higher rides out bursts of late packets. Measured end to end: about 80 ms direct and 170 ms through a hub with the 60 ms default.' }),
+  S('cameraResolution', 'Camera', 'Camera resolution', 'select', 360, { options: [[180, '180p'], [360, '360p'], [480, '480p'], [720, '720p'], [1080, '1080p']], help: 'Asked of the camera; it gives the closest mode it has. Higher costs more upload and processor time. Through a hub the hub re-encodes the picture. Discord never receives video: the bridge is audio only.' }),
+  S('cameraFps', 'Camera', 'Camera frame rate', 'select', 30, { options: [[10, '10 fps'], [15, '15 fps'], [24, '24 fps'], [30, '30 fps'], [60, '60 fps']], help: 'Asked of the camera. Higher is smoother and costs more upload and processor time.' }),
+  S('cameraBitrateKbps', 'Camera', 'Camera bitrate cap', 'range', 0, { min: 0, max: 8000, step: 50, unit: 'kbps', help: 'Upper limit on your camera upload for each connection. 0 lets the browser decide. It limits your link to the hub; what others receive from the hub follows the hub cap.' }),
+  S('videoCodec', 'Camera', 'Video codec', 'select', 'auto', { options: [['auto', 'Browser choice'], ['VP8', 'VP8'], ['VP9', 'VP9'], ['H264', 'H.264'], ['AV1', 'AV1']], help: 'Codec for the video you send, camera or screen. VP9 and AV1 save upload and cost more processor time. A connection that cannot use it falls back and says so. The hub re-encodes with its own browser choice.' }),
+  S('mirrorPreview', 'Camera', 'Mirror my preview', 'toggle', true, { help: 'Flips only what you see of yourself. Others receive the picture unmirrored.' }),
+  S('backgroundBlur', 'Camera', 'Blur my background', 'toggle', false, { help: 'Uses the blur built into your system camera. Shown only where the browser reports it.' }),
+  S('screenResolution', 'Screen share', 'Screen resolution', 'select', 'source', { options: [[720, '720p'], [1080, '1080p'], ['source', 'Native']], help: 'Native keeps the screen size. Smaller saves upload. Discord never receives screen shares: the bridge is audio only.' }),
+  S('screenFps', 'Screen share', 'Screen frame rate', 'select', 15, { options: [[5, '5 fps'], [15, '15 fps'], [30, '30 fps'], [60, '60 fps']], help: 'Upper limit on captured frames. Use 30 or 60 for motion, 5 for slides.' }),
+  S('screenBitrateKbps', 'Screen share', 'Screen bitrate cap', 'range', 0, { min: 0, max: 8000, step: 50, unit: 'kbps', help: 'Upper limit on your screen upload for each connection. 0 lets the browser decide.' }),
+  S('screenHint', 'Screen share', 'Optimise screen for', 'select', 'detail', { options: [['detail', 'Detail (text)'], ['motion', 'Motion (video, games)']], help: 'Detail keeps text sharp and drops frames when the link is short; motion keeps frames and lowers sharpness.' }),
+  S('incomingVideo', 'Video from others', 'Quality of video you receive', 'select', 'auto', { options: [['auto', 'Automatic'], ['high', 'Full'], ['low', 'Low data (about 150 kbps)']], help: 'Asks whoever sends you video, the hub or a direct peer, to send a smaller picture. A browser running an older version ignores the request.' }),
+  S('hubVideoBitrateKbps', 'Hub', 'Hub video cap', 'range', 0, { min: 0, max: 8000, step: 50, unit: 'kbps', help: 'Applies only while you are the room hub: upper limit on each video stream you relay. 0 lets your browser decide. Your upload is about this times the viewers times the cameras.' }),
   S('soundboardVolume', 'Playback', 'Soundboard volume', 'range', 1, { min: 0, max: 1, step: 0.01, unit: 'x', help: 'How loud other people soundboard clips are for you.' }),
   S('playbackQuality', 'Playback', 'Playback quality', 'select', 'balanced', { options: [['interactive', 'Lowest latency'], ['balanced', 'Balanced'], ['playback', 'Highest stability']], help: 'Audio output latency hint for the processing graph.', apply: 'rejoin' }),
 ];
@@ -89,3 +101,4 @@ export const opusFmtp = (s) => ({
 
 export const RENEGOTIATE_KEYS = VOICE_SETTINGS.filter((s) => ['fec', 'dtx', 'cbr', 'frameMs', 'channelMode', 'sampleRate'].includes(s.key)).map((s) => s.key);
 export const HUB_KEYS = ['hubBitrateKbps', 'hubStereo', 'hubFec'];
+export const VIDEO_WANTS = ['auto', 'high', 'low'];
