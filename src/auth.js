@@ -240,8 +240,15 @@ export class NostrAuth extends EventTarget {
 
   npubShort(pubkey = this.pubkey) {
     if (!pubkey) return '';
-    const npub = this.NT.nip19.npubEncode(pubkey);
-    return npub.slice(0, 8) + '...' + npub.slice(-4);
+    this._npubShorts ||= new Map();
+    let short = this._npubShorts.get(pubkey);
+    if (!short) {
+      const npub = this.NT.nip19.npubEncode(pubkey);
+      short = npub.slice(0, 8) + '...' + npub.slice(-4);
+      if (this._npubShorts.size >= 5000) this._npubShorts.clear();
+      this._npubShorts.set(pubkey, short);
+    }
+    return short;
   }
 
   npubEncode(pubkey = this.pubkey) {
