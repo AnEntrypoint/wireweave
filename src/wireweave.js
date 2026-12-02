@@ -60,7 +60,9 @@ export const createWireweave = ({
   const settings = createSettings({ relayPool: pool, auth, roles });
   const pages = createPages({ relayPool: pool, auth, roles });
   const media = createMedia({ relayPool: pool, auth });
-  const channels = createChannels({ relayPool: pool, auth });
+  const channels = createChannels({ relayPool: pool, auth, roles, bans });
+  roles.addEventListener('updated', () => channels.refresh());
+  bans.addEventListener('updated', () => channels.refresh());
   const reactions = createReactions({ relayPool: pool, auth });
   const mutes = createMutes({ relayPool: pool, auth });
   mutes.load();
