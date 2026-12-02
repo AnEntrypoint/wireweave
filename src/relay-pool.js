@@ -1,4 +1,5 @@
 import { safeSetItem } from './safe-storage.js';
+import { createOutbox } from './outbox.js';
 import * as debug from './debug.js';
 
 const DEFAULT_RELAYS = [
@@ -38,6 +39,7 @@ export const normalizeRelayUrl = (input) => {
 
 const SEEN_MAX = 10000;
 const PENDING_MAX = 500;
+const OUTBOX_FLUSH_DELAY_MS = 1500;
 const PENDING_TTL_MS = 120000;
 const CONNECT_TIMEOUT_MS = 10000;
 const DEFAULT_MAX_REQS = 40;
@@ -168,8 +170,10 @@ class PublishBudget {
 }
 
 export class RelayPool extends EventTarget {
-  constructor({ relays = DEFAULT_RELAYS, verifyEvent = null, WebSocketImpl = null, storage = null, fallbackRelays = FALLBACK_RELAYS, autoRotate = true, publishBudget = {} } = {}) {
+  constructor({ relays = DEFAULT_RELAYS, verifyEvent = null, WebSocketImpl = null, storage = null, fallbackRelays = FALLBACK_RELAYS, autoRotate = true, publishBudget = {}, outboxStorage = null } = {}) {
     super();
+    this.outbox = outboxStorage ? createOutbox({ storage: outboxStorage, onChange: (c) => this._emit('outbox', c) }) : null;
+    this._outboxTimer = null;
     this.urls = [...relays];
     this.relays = new Map();
     this.subs = new Map();
@@ -362,6 +366,7 @@ export class RelayPool extends EventTarget {
       relay.challenge = null;
       for (const subId of this.subs.keys()) this._sendReq(url, relay, subId);
       this._drainPending(url, ws);
+      this._scheduleOutboxFlush();
     };
     ws.onmessage = (e) => {
       this._bump(url, 'in');
@@ -622,6 +627,7 @@ export class RelayPool extends EventTarget {
     const next = rec.ok.size > 0 ? 'sent' : (timedOut || (rec.sent.size > 0 && answered >= rec.sent.size && ![...rec.fail.values()].some((r) => AUTH_REASONS.test(r)))) ? 'failed' : 'pending';
     if (rec.state === 'sent' && next === 'failed') return;
     rec.state = next;
+    if (this.outbox && (next === 'sent' || (next === 'failed' && !timedOut))) this.outbox.settle(rec.id);
     if (next !== 'pending' && rec.timer) { clearTimeout(rec.timer); rec.timer = null; }
     this._emitPublish(rec);
     if (next !== 'pending') this._settleAck(rec.id, next === 'sent');
@@ -634,7 +640,8 @@ export class RelayPool extends EventTarget {
   publishStatus(id) {
     const rec = this._pubs.get(id);
     if (!rec) return null;
-    return { id, state: rec.state, ok: rec.ok.size, failed: rec.fail.size, total: Math.max(rec.sent.size, this.connectedCount()), failures: [...rec.fail].map(([url, reason]) => ({ url, reason })) };
+    const waiting = !!this.outbox && this.outbox.has(id) && (rec.state === 'failed' || (rec.state === 'pending' && !rec.sent.size && !this.connectedCount()));
+    return { id, state: waiting ? 'queued' : rec.state, ok: rec.ok.size, failed: rec.fail.size, total: Math.max(rec.sent.size, this.connectedCount()), failures: [...rec.fail].map(([url, reason]) => ({ url, reason })) };
   }
 
   eoseFromAll(done, timeoutMs = 0) {
@@ -706,7 +713,25 @@ export class RelayPool extends EventTarget {
     this.subs.delete(subId);
   }
 
+  _scheduleOutboxFlush() {
+    if (!this.outbox || this._outboxTimer || this._closed) return;
+    this._outboxTimer = setTimeout(() => {
+      this._outboxTimer = null;
+      if (this._closed || !this.connectedCount()) return;
+      for (const event of this.outbox.events()) {
+        const rec = this._pubs.get(event.id);
+        if (this._pendingIds.has(event.id) || (rec && rec.state === 'pending')) continue;
+        this.publish(event);
+      }
+    }, OUTBOX_FLUSH_DELAY_MS);
+  }
+
+  outboxEvents() { return this.outbox ? this.outbox.events() : []; }
+
+  outboxCount() { return this.outbox ? this.outbox.count() : 0; }
+
   publish(event) {
+    if (this.outbox) this.outbox.add(event);
     if (this.budget && !this.budget.tryConsume()) {
       this._emit('rate-limited', { retryAfterMs: this.budget.retryAfterMs() });
       this._queuePending(event, new Set());

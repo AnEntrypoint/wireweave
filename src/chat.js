@@ -131,7 +131,11 @@ export class Chat extends EventTarget {
 
   hasChannel() { const c = this.getChannelContext(); return !!(c.channelId && c.serverId); }
 
-  retrySend(id) { return this.pool.retryPublish(id); }
+  retrySend(id) {
+    if (this.pool.retryPublish(id)) return true;
+    const event = (this.pool.outboxEvents ? this.pool.outboxEvents() : []).find((e) => e.id === id);
+    return event ? this.pool.publish(event) : false;
+  }
 
   _applySendStatus(status) {
     if (!status) return;
@@ -197,6 +201,10 @@ export class Chat extends EventTarget {
         this.messages = merged;
         this._emit('messages', { list: merged });
       });
+    for (const ev of (this.pool.outboxEvents ? this.pool.outboxEvents() : [])) {
+      if (ev.kind !== 42 || ev.pubkey !== this.auth.pubkey || !(ev.tags || []).some((t) => t[0] === 'e' && t[1] === chanHex)) continue;
+      this._addMessage({ ...this._eventToMsg(ev), send: { state: 'queued', ok: 0, failed: 0, total: 0, failures: [] } });
+    }
     this.typers.clear();
     this.pool.subscribe('chat-typing-' + scope,
       [{ kinds: [TYPING_KIND], '#e': [chanHex], since: Math.floor(Date.now() / 1000) - 5 }],
