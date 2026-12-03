@@ -44,6 +44,15 @@ test('escape-filter: a sequence split at any byte is still removed', () => {
   }
 })
 
+test('escape-filter-bounded: no sequence carries a count that can hold a terminal for ever', () => {
+  for (const final of ['b', 'I', 'L', 'M', 'S', 'T', 'Z']) {
+    assert.equal(clean('\x1b[2147483647' + final), '\x1b[500' + final)
+    assert.equal(clean('\u009b99999999999999999999' + final), '\x1b[500' + final)
+  }
+  assert.equal(clean('\x1b[3;99999999H\x1b[38;2;255;0;10m\x1b[?2004h'), '\x1b[3;65535H\x1b[38;2;255;0;10m\x1b[?2004h')
+  assert.equal(clean('a\x1b[21474\n83647b'), 'a\n\x1b[500b')
+})
+
 test('drawing sequences pass through unchanged', () => {
   const drawing = '\x1b[?1049h\x1b[2J\x1b[H\x1b[1;31mred\x1b[0m\x1b[10;20r\x1b[?25l\x1b[ q\x1b[u\x1b[!p\x1b[2$x\x1b(B\x1b7\x1b8\x1b=\r\n\tdone ✓'
   assert.equal(clean(drawing), drawing)

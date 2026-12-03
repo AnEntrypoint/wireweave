@@ -7,6 +7,9 @@ const MAX_SEQUENCE = 256
 const MAX_STRING = 100000
 const STRING_OPENERS = new Set([']', 'P', '_', '^', 'X', 'k'])
 const DROPPED_ESCAPES = new Set(['Z'])
+const MAX_PARAMETER = 65535
+const MAX_REPEAT = 500
+const REPEATED = new Set(['b', 'I', 'L', 'M', 'S', 'T', 'Z'])
 
 function isQuery(body, final) {
   const prefix = /^[<=>?]/.test(body) ? body[0] : ''
@@ -22,6 +25,11 @@ function isQuery(body, final) {
   if (final === 'w') return middle === '$'
   if (final === 'v') return middle === '"'
   return false
+}
+
+function bounded(body, final) {
+  const most = REPEATED.has(final) ? MAX_REPEAT : MAX_PARAMETER
+  return body.replace(/\d+/g, (digits) => (Number(digits) > most ? String(most) : digits))
 }
 
 export function createTerminalFilter() {
@@ -66,7 +74,7 @@ export function createTerminalFilter() {
 
   const control = (char) => {
     if (char >= '@' && char <= '~') {
-      if (!isQuery(held, char)) out += ESC + '[' + held + char
+      if (!isQuery(held, char)) out += ESC + '[' + bounded(held, char) + char
       begin('ground')
     } else if (char >= ' ' && char <= '?') {
       held += char
@@ -112,5 +120,5 @@ export function createTerminalFilter() {
 }
 
 export function plainText(text) {
-  return String(text).replace(/[\x00-\x1f\x7f-\x9f]/g, '').slice(0, 200)
+  return String(text).replace(/[\x00-\x1f\x7f-\x9f\u200b-\u200f\u2028-\u202e\u2066-\u2069]/g, '').slice(0, 200)
 }
