@@ -4,6 +4,8 @@ import { dtag } from '../dtag.js';
 
 const MUTED_BITS = ['send', 'react', 'upload', 'thread', 'voice-speak', 'cap-host:terminal', 'cap-host:forward'];
 
+export const admissionTag = (server) => 'zellous-admission:' + server;
+
 export const lineOf = (state, channel) => {
   if (!channel) return [];
   const parent = state.parents?.get(channel);
@@ -27,8 +29,16 @@ const channelBits = (state, subject, channel) => {
   return bits;
 };
 
+const screened = (state, subject, permission) => !!state.rules.screening && permission !== 'view' && !state.admitted.has(subject);
+
 export const deniedSince = ({ state, subject, permission, channel = null }) => {
-  if (!subject || channelBits(state, subject, channel).has(permission)) return null;
+  const bits = subject ? deniedByBits(state, subject, permission, channel) : null;
+  if (!subject || !screened(state, subject, permission)) return bits;
+  return bits === null ? state.rules.screening.since : Math.min(bits, state.rules.screening.since);
+};
+
+const deniedByBits = (state, subject, permission, channel) => {
+  if (channelBits(state, subject, channel).has(permission)) return null;
   let since = bitsOf(state, subject).has(permission) ? null : state.rules.at || 0;
   for (const found of overrideLayers(state, subject, channel)) {
     const denying = found.filter((o) => o.deny.includes(permission));
@@ -52,6 +62,7 @@ export const decide = ({ state = null, events, server, now = Date.now(), verify,
     if (until && until > Math.floor(now / 1000) && permission !== 'view') return no('timed-out', until);
     if (MUTED_BITS.includes(permission) && lineOf(s, channel).some((id) => s.muted.get(id)?.has(subject))) return no('muted');
   }
+  if (screened(s, subject, permission)) return no('not-admitted');
   if (!channelBits(s, subject, channel).has(permission)) return no('missing-permission');
   if (target && subject !== s.owner && (target === s.owner || positionOf(s, subject) <= positionOf(s, target))) return no('outranked');
   return yes;
@@ -65,12 +76,14 @@ export const filters = ({ server, state = null }) => {
   const owner = String(server).split(':')[0].toLowerCase();
   const staff = new Set([owner]);
   if (state) {
-    const bits = ['manage-roles', ...new Set(Object.values(MODERATION))];
+    const bits = ['manage-roles', 'manage-server', 'admit', 'bridge-admit', ...new Set(Object.values(MODERATION))];
     for (const pubkey of state.members.keys()) if (bits.some((b) => bitsOf(state, pubkey).has(b))) staff.add(pubkey);
   }
   const authors = [...staff].sort();
-  return [
+  const wanted = [
     { kinds: [POLICY_KIND], authors, '#s': [server], limit: 500 },
     { kinds: [POLICY_KIND], authors, '#d': [dtag('roles', server)] }
   ];
+  if (state?.rules.screening) wanted.push({ kinds: [POLICY_KIND], authors: [...state.admitted.keys()].sort(), '#t': [admissionTag(server)], limit: 2000 });
+  return wanted;
 };

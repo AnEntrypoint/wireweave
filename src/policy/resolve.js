@@ -1,4 +1,5 @@
 import { dtag, parseDtag } from '../dtag.js';
+import { admissionOf } from './admission.js';
 import { BUILTIN_ROLES, BRIDGE, EVERYONE, OWNER_POSITION, BITS, MODERATION, MAX_ROLES, MAX_MEMBER_ROLES, MAX_CHANNEL_OVERRIDES, FUTURE_SKEW_S, cleanBits } from './bits.js';
 
 export const POLICY_KIND = 30078;
@@ -7,7 +8,7 @@ const isKey = (v) => typeof v === 'string' && HEX64.test(v);
 const str = (v) => (typeof v === 'string' ? v : '');
 const num = (v) => (typeof v === 'number' || typeof v === 'string' ? Number(v) : NaN);
 const ROLE_ID = /^[a-z0-9-]{1,32}$/;
-const OBJECT_NS = ['role', 'member', 'override', 'rules'];
+const OBJECT_NS = ['role', 'member', 'override', 'rules', 'admit', 'invite-revoke'];
 
 export const ownerOf = (server) => String(server || '').split(':')[0].toLowerCase();
 
@@ -73,7 +74,7 @@ export const createState = (server) => ({
   roles: new Map(Object.values(BUILTIN_ROLES).map((r) => [r.id, r])),
   members: new Map(), overrides: new Map(), rules: { relays: [], verification: 0 },
   banned: new Set(), timeouts: new Map(), muted: new Map(), kickedAt: new Map(), serverKickedAt: new Map(), voiceMods: new Map(), nicks: new Map(),
-  actions: []
+  admitted: new Map(), actions: []
 });
 
 export const rolesOf = (state, pubkey) => (state.members.get(pubkey) || []).map((id) => state.roles.get(id)).filter(Boolean);
@@ -213,13 +214,16 @@ export const resolve = ({ events, server, now = Date.now(), verify }) => {
   const state = createState(server);
   if (!HEX64.test(state.owner)) return state;
   const byNs = index(events, server, now, verify);
-  const rules = byNs.get('rules')?.get('')?.get(state.owner)?.body;
+  const owned = byNs.get('rules')?.get('')?.get(state.owner);
+  const rules = owned?.body;
   resolveObjects(state, byNs, legacyRoles(byNs, state.owner));
   if (rules) {
     if (Array.isArray(rules.everyone)) state.roles.set(EVERYONE, { ...BUILTIN_ROLES.everyone, allow: cleanBits(rules.everyone).filter((b) => !b.startsWith('bridge-') && b !== 'publish-bridge-state') });
-    state.rules = { relays: (Array.isArray(rules.relays) ? rules.relays.filter((u) => typeof u === 'string' && u.startsWith('wss://')) : []).slice(0, 8), verification: Math.max(0, Math.min(4, Math.floor(num(rules.verification) || 0))), at: byNs.get('rules').get('').get(state.owner).event.created_at };
+    state.rules = { relays: (Array.isArray(rules.relays) ? rules.relays.filter((u) => typeof u === 'string' && u.startsWith('wss://')) : []).slice(0, 8), verification: Math.max(0, Math.min(4, Math.floor(num(rules.verification) || 0))), at: owned.event.created_at };
+    if (rules.screening) state.rules.screening = { since: Math.max(0, Math.floor(num(rules.screening.since) || 0)) || owned.event.created_at };
   }
   applyLimits(state);
   resolveModeration(state, byNs, now);
+  state.admitted = admissionOf(state, byNs);
   return state;
 };

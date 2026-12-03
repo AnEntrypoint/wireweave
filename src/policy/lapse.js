@@ -32,5 +32,6 @@ export const lapsing = ({ events, server, change, now = Date.now() }) => {
     const was = nickOf(before.nicks.get(pubkey));
     if (was !== nickOf(after.nicks.get(pubkey))) out.push({ ns: 'modnick', pubkey, nick: was });
   }
+  if (after.rules.screening) for (const pubkey of before.admitted.keys()) if (!after.admitted.has(pubkey)) out.push({ ns: 'admit', pubkey });
   return out;
 };

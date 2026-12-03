@@ -4,16 +4,16 @@ export const BITS = Object.freeze([
   'edit-pages', 'manage-messages', 'manage-channels', 'manage-roles', 'manage-server',
   'timeout', 'mute', 'voice-moderate', 'nicknames', 'kick', 'ban', 'view-audit', 'revoke-shares',
   'cap-host:terminal', 'cap-view:terminal', 'cap-host:forward', 'cap-view:forward',
-  'publish-bridge-state', 'bridge-channels', 'bridge-delete', 'bridge-flag'
+  'publish-bridge-state', 'bridge-channels', 'bridge-delete', 'bridge-flag', 'admit', 'bridge-admit'
 ]);
 
-export const BRIDGE_BITS = Object.freeze(['publish-bridge-state', 'bridge-channels', 'bridge-delete', 'bridge-flag']);
+export const BRIDGE_BITS = Object.freeze(['publish-bridge-state', 'bridge-channels', 'bridge-delete', 'bridge-flag', 'bridge-admit']);
 const BRIDGE_ROLE_BITS = [...BRIDGE_BITS, 'voice-join', 'voice-speak'];
 const HUMAN_BITS = BITS.filter((b) => !BRIDGE_BITS.includes(b));
 
 const EVERYONE_BITS = ['view', 'send', 'react', 'upload', 'thread', 'invite', 'voice-join', 'voice-speak', 'voice-video', 'screen-share', 'page-share', 'cap-view:terminal', 'cap-view:forward'];
 const EDITOR_BITS = ['edit-pages'];
-const MODERATOR_BITS = ['timeout', 'mute', 'voice-moderate', 'nicknames', 'kick'];
+const MODERATOR_BITS = ['timeout', 'mute', 'voice-moderate', 'nicknames', 'kick', 'admit'];
 
 export const OWNER_POSITION = 1000;
 export const EVERYONE = 'everyone';
