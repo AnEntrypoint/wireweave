@@ -1,6 +1,7 @@
 import { dtag, parseDtag, replaceableTs } from './dtag.js';
 import { createPolicyStore } from './policy/store.js';
 import { lapsing } from './policy/lapse.js';
+import { BRIDGE } from './policy/bits.js';
 
 const NAMED = ['admin', 'moderator', 'editor'];
 const LIST_OF = { admin: 'admins', moderator: 'mods', editor: 'editors' };
@@ -76,6 +77,21 @@ export class Roles extends EventTarget {
     }
     const next = this._listsWith(serverId, targetPubkey, role);
     const signed = await this.auth.sign({ kind: 30078, created_at: replaceableTs(), tags: [['d', dtag('roles', serverId)]], content: JSON.stringify(next) });
+    this.pool.publish(signed);
+    this.policy.ingest(serverId, signed);
+    this.policy.flush(serverId);
+  }
+
+  bridgeKeys(serverId) {
+    const members = this.policy.state(serverId).members;
+    return [...members.keys()].filter((pubkey) => members.get(pubkey).includes(BRIDGE)).sort();
+  }
+
+  async setBridge(serverId, targetPubkey, on) {
+    if (!this.isOwner(serverId)) throw new Error('Only the owner can assign the Bridge role');
+    if (!/^[0-9a-f]{64}$/.test(targetPubkey)) throw new Error('That is not a public key');
+    if (targetPubkey === this._creatorOf(serverId)) throw new Error('The owner already holds every permission');
+    const signed = await this.auth.sign({ kind: 30078, created_at: replaceableTs(), tags: [['d', dtag('member', serverId) + ':' + targetPubkey], ['s', serverId]], content: JSON.stringify({ roles: on ? [BRIDGE] : [] }) });
     this.pool.publish(signed);
     this.policy.ingest(serverId, signed);
     this.policy.flush(serverId);

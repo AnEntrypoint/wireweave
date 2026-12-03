@@ -1,5 +1,8 @@
 import { dtag, replaceableTs } from './dtag.js';
 import { normalizeChannelData } from './channels-normalize.js';
+import { bridgeChannelsDtag, mergeBridgeChannels, parseBridgeChannels } from './bridge-channels.js';
+import { mayPublishBridgeChannels } from './policy/decide.js';
+import { ownerOf } from './policy/resolve.js';
 import { MEMBER_THREAD_PARENTS, THREADS_PER_AUTHOR, THREAD_NAME_MAX, applyThreadEvent, composeThreads, emptyThreadStore, newThreadId, threadFilter, threadTag } from './channel-threads.js';
 
 const CHANNELS_EOSE_WAIT_MS = 4000;
@@ -17,10 +20,13 @@ const DEFAULT_CHANNELS = [
 ];
 
 export class Channels extends EventTarget {
-  constructor({ relayPool, auth, roles = null, bans = null }) {
+  constructor({ relayPool, auth, roles = null, bans = null, policy = roles?.policy || null }) {
     super();
     if (!relayPool || !auth) throw new Error('Channels: relayPool + auth required');
-    this.pool = relayPool; this.auth = auth; this.roles = roles; this.bans = bans;
+    this.pool = relayPool; this.auth = auth; this.roles = roles; this.bans = bans; this.policy = policy;
+    this._bridgeLists = new Map();
+    this._bridgeAsked = '';
+    policy?.addEventListener('updated', (e) => { if (e.detail.serverId === this.serverId) { this._watchBridge(); this.refresh(); } });
     this._threadStores = new Map();
     this._threadTimer = null;
     this.serverId = ''; this.channels = []; this.categories = [];
@@ -41,16 +47,62 @@ export class Channels extends EventTarget {
     return this._threadStores.get(this.serverId);
   }
 
-  _base() { return this.channels.filter((c) => !c.memberThread); }
+  _base() { return this.channels.filter((c) => !c.memberThread && !c.bridged); }
 
-  _compose(base) { return composeThreads(base, this._threads(), { isStaff: (pk) => this._isStaff(pk), isBanned: (pk) => !!this.bans?.isBanned(this.serverId, pk) }); }
+  _ownCategories() { return this.categories.filter((c) => !c.bridged); }
+
+  _bridged() {
+    const state = this.policy?.state(this.serverId);
+    const accepted = (pubkey) => (state ? mayPublishBridgeChannels(state, pubkey) : pubkey === ownerOf(this.serverId));
+    return [...(this._bridgeLists.get(this.serverId) || [])]
+      .filter(([pubkey]) => accepted(pubkey))
+      .sort(([a, x], [b, y]) => y.at - x.at || (a < b ? -1 : 1))
+      .map(([, entry]) => entry.list);
+  }
+
+  _compose(base) {
+    const merged = mergeBridgeChannels({ channels: base, categories: this._ownCategories() }, this._bridged());
+    this.categories = merged.categories;
+    return composeThreads(merged.channels, this._threads(), { isStaff: (pk) => this._isStaff(pk), isBanned: (pk) => !!this.bans?.isBanned(this.serverId, pk) });
+  }
+
+  _ingestBridge(serverId, event) {
+    const list = parseBridgeChannels(event.content);
+    if (!list) return;
+    const lists = this._bridgeLists.get(serverId) || this._bridgeLists.set(serverId, new Map()).get(serverId);
+    if ((lists.get(event.pubkey)?.at ?? -1) >= event.created_at) return;
+    lists.set(event.pubkey, { at: event.created_at, list });
+    if (this.serverId === serverId) this._scheduleRefresh();
+  }
+
+  _watchBridge() {
+    const serverId = this.serverId;
+    if (!serverId || !this.policy) return;
+    const state = this.policy.state(serverId);
+    const holders = [...state.members.keys()].filter((pubkey) => pubkey !== state.owner && mayPublishBridgeChannels(state, pubkey)).sort();
+    const asked = holders.length ? serverId + ' ' + holders.join(' ') : '';
+    if (asked === this._bridgeAsked) return;
+    const subId = 'channels-bridge-' + serverId;
+    if (!holders.length) this.pool.unsubscribe(subId);
+    this._bridgeAsked = asked;
+    if (holders.length) this.pool.subscribe(subId, [{ kinds: [30078], authors: holders, '#d': [bridgeChannelsDtag(serverId)] }], (event) => { if (holders.includes(event.pubkey)) this._ingestBridge(serverId, event); });
+  }
+
+  _requireOwnCategory(id) {
+    if (this.categories.some((c) => c.bridged && c.id === id)) throw new Error('the bridge publishes this category, so it cannot be changed here');
+  }
+
+  _requireOwn(...ids) {
+    if (this.channels.some((c) => c.bridged && ids.includes(c.id))) throw new Error('the bridge publishes this channel, so it cannot be changed here');
+  }
 
   refresh() {
     clearTimeout(this._threadTimer);
     this._threadTimer = null;
     if (!this.serverId || !this.channels.length) return;
+    const before = JSON.stringify([this.channels, this.categories]);
     const next = this._compose(this._listed || this._base());
-    if (JSON.stringify(next) === JSON.stringify(this.channels)) return;
+    if (JSON.stringify([next, this.categories]) === before) return;
     this.channels = next;
     this._remember();
     this._emit('updated', { channels: this.channels, categories: this.categories, ...(this.loaded ? {} : { provisional: true }) });
@@ -107,6 +159,8 @@ export class Channels extends EventTarget {
 
   load(serverId, onReady) {
     if (this.serverId) this.pool.unsubscribe('channels-' + this.serverId);
+    if (this._bridgeAsked) this.pool.unsubscribe('channels-bridge-' + this.serverId);
+    this._bridgeAsked = '';
     this.serverId = serverId;
     const known = this._known.get(serverId);
     clearTimeout(this._threadTimer);
@@ -118,15 +172,18 @@ export class Channels extends EventTarget {
     if (known) this._emit('updated', { channels: this.channels, categories: this.categories });
     const ownerPubkey = serverId.split(':')[0].toLowerCase();
     const dTag = dtag('channels', serverId);
+    const bridgeTag = bridgeChannelsDtag(serverId);
     let channelsTs = 0;
     this.pool.subscribe('channels-' + serverId,
-      [{ kinds: [30078], authors: [ownerPubkey], '#d': [dTag] }, threadFilter(serverId)],
+      [{ kinds: [30078], authors: [ownerPubkey], '#d': [dTag, bridgeTag] }, threadFilter(serverId)],
       (event) => {
         if (event.tags?.some((t) => t[0] === 't' && t[1] === threadTag(serverId))) {
           if (this.serverId === serverId && applyThreadEvent(this._threads(), serverId, event)) this._scheduleRefresh();
           return;
         }
-        if (event.pubkey !== ownerPubkey || event.created_at < channelsTs) return;
+        if (event.pubkey !== ownerPubkey) return;
+        if (event.tags?.some((t) => t[0] === 'd' && t[1] === bridgeTag)) { this._ingestBridge(serverId, event); return; }
+        if (event.created_at < channelsTs) return;
         channelsTs = event.created_at;
         const hasTag = event.tags?.some(t => t[0] === 'd' && t[1] === dTag);
         if (!hasTag) return;
@@ -134,9 +191,9 @@ export class Channels extends EventTarget {
           const data = JSON.parse(event.content);
           if (!data || typeof data !== 'object' || !Array.isArray(data.channels) || !Array.isArray(data.categories)) return;
           const norm = normalizeChannelData(data);
-          this._listed = norm.channels;
-          this.channels = this._compose(norm.channels);
-          this.categories = norm.categories;
+          this._listed = norm.channels.map(({ bridged, ...c }) => c);
+          this.categories = norm.categories.map(({ bridged, ...c }) => c);
+          this.channels = this._compose(this._listed);
           this.loaded = true;
           this._remember();
           this._emit('updated', { channels: this.channels, categories: this.categories });
@@ -146,6 +203,7 @@ export class Channels extends EventTarget {
         if (!this.channels.length) this._setDefaults();
         onReady?.();
       }, CHANNELS_EOSE_WAIT_MS));
+    this._watchBridge();
   }
 
   _remember() {
@@ -155,20 +213,22 @@ export class Channels extends EventTarget {
 
   _setDefaults() {
     this._listed = DEFAULT_CHANNELS.map(c => ({ ...c }));
-    this.channels = this._compose(this._listed);
     this.categories = DEFAULT_CATEGORIES.map(c => ({ ...c }));
+    this.channels = this._compose(this._listed);
     this._emit('updated', { channels: this.channels, categories: this.categories, provisional: !this.loaded });
   }
 
   async _publish() {
     if (!this.isOwner()) return;
     const listed = this._base();
+    const categories = this._ownCategories();
     const signed = await this.auth.sign({
       kind: 30078, created_at: replaceableTs(),
       tags: [['d', dtag('channels', this.serverId)]],
-      content: JSON.stringify({ channels: listed, categories: this.categories })
+      content: JSON.stringify({ channels: listed, categories })
     });
     this._listed = listed;
+    this.categories = categories;
     this.channels = this._compose(listed);
     this._remember();
     this.pool.publish(signed);
@@ -196,6 +256,7 @@ export class Channels extends EventTarget {
   async rename(id, name) {
     name = (name || '').trim();
     if (!name) throw new Error('channel name cannot be empty');
+    this._requireOwn(id);
     const target = this.channels.find(c => c.id === id);
     if (!this.isOwner()) {
       if (target?.createdBy) return this.moderateThread(id, { name });
@@ -209,6 +270,7 @@ export class Channels extends EventTarget {
 
   async update(id, patch) {
     if (!this.isOwner()) throw new Error('owner only');
+    this._requireOwn(id);
     const prev = [this.channels, this.categories];
     if (!patch || typeof patch !== 'object') return;
     this.channels = this.channels.map(c => c.id === id ? { ...c, ...patch, memberThread: undefined } : c);
@@ -216,6 +278,7 @@ export class Channels extends EventTarget {
   }
 
   async remove(id) {
+    this._requireOwn(id);
     const target = this.channels.find(c => c.id === id);
     if (target?.createdBy) {
       await this.moderateThread(id, { removed: true });
@@ -238,6 +301,7 @@ export class Channels extends EventTarget {
 
   async renameCategory(id, name) {
     if (!this.isOwner()) throw new Error('owner only');
+    this._requireOwnCategory(id);
     const prev = [this.channels, this.categories];
     this.categories = this.categories.map(c => c.id === id ? { ...c, name } : c);
     await this._publishOrRevert(prev); this._emit('updated', { channels: this.channels, categories: this.categories });
@@ -245,6 +309,7 @@ export class Channels extends EventTarget {
 
   async deleteCategory(id) {
     if (!this.isOwner()) throw new Error('owner only');
+    this._requireOwnCategory(id);
     const prev = [this.channels, this.categories];
     this.categories = this.categories.filter(c => c.id !== id);
     this.channels = this.channels.map(c => c.categoryId === id ? { ...c, categoryId: null } : c);

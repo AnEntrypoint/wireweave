@@ -50,7 +50,9 @@ export const decide = ({ state = null, events, server, now = Date.now(), verify,
   return yes;
 };
 
-export const mayPublishBridgeState = (state, pubkey) => pubkey === state.owner || (!state.banned.has(pubkey) && bitsOf(state, pubkey).has('publish-bridge-state'));
+const publishes = (bit) => (state, pubkey) => pubkey === state.owner || (!state.banned.has(pubkey) && bitsOf(state, pubkey).has(bit));
+export const mayPublishBridgeState = publishes('publish-bridge-state');
+export const mayPublishBridgeChannels = publishes('bridge-channels');
 
 export const filters = ({ server, state = null }) => {
   const owner = String(server).split(':')[0].toLowerCase();

@@ -8,7 +8,7 @@ export const BITS = Object.freeze([
 ]);
 
 export const BRIDGE_BITS = Object.freeze(['publish-bridge-state', 'bridge-channels', 'bridge-delete', 'bridge-flag']);
-const BRIDGE_ROLE_BITS = ['publish-bridge-state', 'bridge-delete', 'bridge-flag', 'voice-join', 'voice-speak'];
+const BRIDGE_ROLE_BITS = [...BRIDGE_BITS, 'voice-join', 'voice-speak'];
 const HUMAN_BITS = BITS.filter((b) => !BRIDGE_BITS.includes(b));
 
 const EVERYONE_BITS = ['view', 'send', 'react', 'upload', 'thread', 'invite', 'voice-join', 'voice-speak', 'voice-video', 'screen-share', 'page-share', 'cap-view:terminal', 'cap-view:forward'];

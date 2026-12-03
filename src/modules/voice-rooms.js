@@ -3,6 +3,8 @@ import { dtag, replaceableTs } from '../dtag.js';
 import { deriveRoomId } from '../voice-room-id.js';
 import { parseGuestsContent, parseEdge, createGuestStore, GUEST_EDGE_KIND, guestsDtag } from '../voice-guests-schema.js';
 import { parseBridgeLimits, bridgeLimitsFresh } from '../voice-bridge-limits-schema.js';
+import { mayPublishBridgeState } from '../policy/decide.js';
+import { ownerOf } from '../policy/resolve.js';
 import { parsePlayEvent, buildPlayContent, normalizeRadio, buildRadioContent, roleRank, createPlayLimiter } from '../soundboard-schema.js';
 
 export const VOICE_ROOMS_KIND = 30078;
@@ -18,7 +20,9 @@ const RADIO_PREFIX = dtag('radio', '');
 const GUESTS_PREFIX = dtag('voice-guests', '');
 const LIMITS_PREFIX = dtag('voice-bridge-limits', '');
 
-export const createVoiceRooms = ({ relayPool, auth, roles = null, now = () => Date.now() }) => {
+const PARKED_MAX = 8;
+
+export const createVoiceRooms = ({ relayPool, auth, roles = null, policy = roles?.policy || null, now = () => Date.now() }) => {
   const listeners = new Set();
   const watches = new Map();
   const rooms = new Map();
@@ -30,7 +34,7 @@ export const createVoiceRooms = ({ relayPool, auth, roles = null, now = () => Da
 
   const notify = (type, detail) => listeners.forEach((fn) => fn(type, detail));
   const roomOf = (roomId) => rooms.get(roomId) || null;
-  const stateOf = (room) => { if (!room.occupants) { room.occupants = new Map(); room.radio = { on: false, url: '', name: '', volume: 1, by: null, at: 0 }; room.limiter = createPlayLimiter(); room.guests = createGuestStore(); room.guestTimer = null; room.guestsPending = null; } return room; };
+  const stateOf = (room) => { if (!room.occupants) { room.occupants = new Map(); room.radio = { on: false, url: '', name: '', volume: 1, by: null, at: 0 }; room.limiter = createPlayLimiter(); room.guests = createGuestStore(); room.guestTimer = null; room.parked = new Map(); room.limits = null; } return room; };
 
   const fresh = (o) => !o.left && now() - o.ts < OCCUPANT_FRESH_MS;
 
@@ -74,9 +78,19 @@ export const createVoiceRooms = ({ relayPool, auth, roles = null, now = () => Da
     room.guestTimer = setTimeout(() => { room.guestTimer = null; notify('occupants', { serverId: room.serverId, channelName: room.channelName }); scheduleGuests(room); }, wait + 20);
   };
 
+  const mayPublishBridge = (serverId, pubkey) => (policy ? mayPublishBridgeState(policy.state(serverId), pubkey) : pubkey === ownerOf(serverId));
+
+  const park = (room, event, ingest) => {
+    const key = ingest.name + '|' + event.pubkey;
+    const prev = room.parked.get(key);
+    if (prev && prev.event.created_at > event.created_at) return;
+    room.parked.delete(key);
+    room.parked.set(key, { event, ingest });
+    if (room.parked.size > PARKED_MAX) room.parked.delete(room.parked.keys().next().value);
+  };
+
   const ingestGuests = (room, event) => {
-    if (!mayConfigureRadio(room.serverId, event.pubkey)) { room.guestsPending = event; return; }
-    room.guestsPending = null;
+    if (!mayPublishBridge(room.serverId, event.pubkey)) { park(room, event, ingestGuests); return; }
     const parsed = parseGuestsContent(event.content);
     if (!parsed) return;
     if (!room.guests.setRoster(event, parsed, now())) return;
@@ -85,11 +99,11 @@ export const createVoiceRooms = ({ relayPool, auth, roles = null, now = () => Da
   };
 
   const ingestLimits = (room, event) => {
-    if (event.pubkey !== String(room.serverId).split(':')[0].toLowerCase()) return;
+    if (!mayPublishBridge(room.serverId, event.pubkey)) { park(room, event, ingestLimits); return; }
     if (room.limits && room.limits.created >= event.created_at) return;
     const parsed = parseBridgeLimits(event.content);
     if (!parsed) return;
-    room.limits = { created: event.created_at, parsed };
+    room.limits = { created: event.created_at, by: event.pubkey, parsed };
     notify('occupants', { serverId: room.serverId, channelName: room.channelName });
   };
 
@@ -98,7 +112,7 @@ export const createVoiceRooms = ({ relayPool, auth, roles = null, now = () => Da
     if (!edge) return;
     const room = roomOf(edge.roomId);
     if (!room || !room.guests) return;
-    if (!mayConfigureRadio(room.serverId, event.pubkey) || room.guests.signer() !== event.pubkey) return;
+    if (!mayPublishBridge(room.serverId, event.pubkey) || room.guests.signer() !== event.pubkey) return;
     const changed = room.guests.applyEdge(edge, now(), { live });
     if (changed) notify('occupants', { serverId: room.serverId, channelName: room.channelName });
     scheduleGuests(room);
@@ -106,12 +120,24 @@ export const createVoiceRooms = ({ relayPool, auth, roles = null, now = () => Da
 
   if (roles) roles.addEventListener('updated', () => {
     for (const room of rooms.values()) {
-      if (room.guestsPending) ingestGuests(room, room.guestsPending);
       const pending = room.radioPending;
       if (!pending) continue;
       let data; try { data = JSON.parse(pending.content); } catch { room.radioPending = null; continue; }
       ingestRadio(room, pending, data);
     }
+  });
+
+  const reconsider = (room) => {
+    let changed = false;
+    if (room.guests.signer() && !mayPublishBridge(room.serverId, room.guests.signer())) { room.guests.reset(); clearGuestTimer(room); changed = true; }
+    if (room.limits && !mayPublishBridge(room.serverId, room.limits.by)) { room.limits = null; changed = true; }
+    const waiting = [...room.parked].filter(([, p]) => mayPublishBridge(room.serverId, p.event.pubkey));
+    for (const [key, { event, ingest }] of waiting) { room.parked.delete(key); ingest(room, event); }
+    if (changed) notify('occupants', { serverId: room.serverId, channelName: room.channelName });
+  };
+
+  policy?.addEventListener('updated', (e) => {
+    for (const room of rooms.values()) if (room.serverId === e.detail.serverId && room.occupants) reconsider(room);
   });
 
   const onEvent = (event) => {
