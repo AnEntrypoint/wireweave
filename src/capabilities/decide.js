@@ -27,7 +27,7 @@ const isAdmin = (state, pubkey) => pubkey === state.owner || (!state.banned.has(
 
 const granteeOf = (target) => {
   if (!target || typeof target !== 'object' || Object.keys(target).length !== 1) return null
-  if (HEX64.test(target.user || '')) return target.user
+  if (typeof target.user === 'string' && HEX64.test(target.user)) return target.user
   if (typeof target.role === 'string') return 'role.' + target.role
   return target.server === true ? 'server' : null
 }

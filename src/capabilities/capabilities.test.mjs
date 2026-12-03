@@ -69,6 +69,14 @@ test('cap-expiry: a grant longer than 15 minutes or past its end gives nothing',
   assert.equal(w.ask([w.roles(), w.grant(w.owner, { user: w.guest.pubkey }, 'view', { exp: SECONDS - 1 })]).scope, null)
 })
 
+test('cap-shape: a malformed grant target gives nothing and does not throw', () => {
+  const w = world()
+  for (const [target, grantee] of [[{ user: [w.guest.pubkey] }, w.guest.pubkey], [{ role: ['admin'] }, 'role.admin'], [{ role: {} }, 'role.[object Object]'], [{ user: { toString: 'x' } }, 'x'], [{ server: 'yes' }, 'server'], ['server', 'server'], [5, 'server']]) {
+    const event = w.event(w.admin, dTag.grant(w.session, grantee), { v: 1, cap: 'terminal', scope: 'view', target, host: w.host.pubkey, session: w.session, exp: SECONDS + 600, revoked: false })
+    assert.equal(w.ask([w.roles(), event]).scope, null, JSON.stringify(target))
+  }
+})
+
 test('cap-input-target: input comes only from the sharer, to a named person', () => {
   const w = world()
   const roles = w.roles()
