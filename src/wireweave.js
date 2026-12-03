@@ -77,6 +77,7 @@ export const createWireweave = ({
   const soundboard = createSoundboard({ relayPool: pool, auth, roles, media });
 
   let currentChannelId = null;
+  let awaitingFirstOf = null;
   const chat = createChat({
     relayPool: pool, auth,
     getChannelContext: () => ({
@@ -111,6 +112,7 @@ export const createWireweave = ({
         account.unwatchServerNicks(left);
       }
       currentChannelId = null;
+      awaitingFirstOf = null;
       unread.setActive(null);
       chat.loadHistory(null);
       roles.subscribe(serverId);
@@ -126,18 +128,26 @@ export const createWireweave = ({
           setTimeout(finish, 3000);
         });
       }
-      const firstText = channels.channels.find(c => c.type === 'text');
+      if (servers.currentServerId !== serverId) return;
       unread.start(serverId, channels.channels);
-      if (firstText) {
-        currentChannelId = firstText.id;
-        unread.setActive(firstText.id);
-        chat.loadHistory(firstText.id);
-      }
+      awaitingFirstOf = serverId;
+      selectFirstChannel();
     }
   });
 
+  const selectFirstChannel = () => {
+    if (!awaitingFirstOf || awaitingFirstOf !== servers.currentServerId || channels.serverId !== awaitingFirstOf) return;
+    const first = channels.channels.find((c) => c.type === 'text');
+    if (!first) return;
+    awaitingFirstOf = null;
+    currentChannelId = first.id;
+    unread.setActive(first.id);
+    chat.loadHistory(first.id);
+  };
+
   servers.addEventListener('updated', watchJoined);
   channels.addEventListener('updated', (e) => {
+    queueMicrotask(selectFirstChannel);
     if (e.detail?.provisional || !unread.serverId || channels.serverId !== unread.serverId) return;
     unread.start(channels.serverId, channels.channels).then(() => unread.setActive(currentChannelId));
   });
@@ -149,7 +159,7 @@ export const createWireweave = ({
     return voice;
   };
 
-  const setCurrentChannel = (id) => { currentChannelId = id; unread.setActive(id); return id ? chat.loadHistory(id) : Promise.resolve(); };
+  const setCurrentChannel = (id) => { awaitingFirstOf = null; currentChannelId = id; unread.setActive(id); return id ? chat.loadHistory(id) : Promise.resolve(); };
 
 
 
