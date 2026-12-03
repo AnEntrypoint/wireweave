@@ -111,7 +111,7 @@ export class Unread extends EventTarget {
     const key = at.serverId + '|' + at.channelId;
     const entry = this._otherCounts.get(key) || { ...at, unread: 0, pings: 0 };
     entry.unread += 1;
-    if (this.pingTest && this.pingTest(event)) {
+    if (this.pingTest && this.pingTest(event, at)) {
       entry.pings += 1;
       this.dispatchEvent(new CustomEvent('ping', { detail: { ...at, event } }));
     }
@@ -266,7 +266,7 @@ export class Unread extends EventTarget {
     if (this._counted.has(event.id)) return;
     this._counted.add(event.id);
     this.counts[channelId] = (this.counts[channelId] || 0) + 1;
-    if (this.pingTest && this.pingTest(event)) {
+    if (this.pingTest && this.pingTest(event, { channelId, serverId: this.serverId })) {
       this.pings[channelId] = (this.pings[channelId] || 0) + 1;
       this.dispatchEvent(new CustomEvent('ping', { detail: { channelId, event } }));
     }
