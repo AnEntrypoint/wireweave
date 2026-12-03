@@ -1,5 +1,6 @@
 import { resolve, newer, positionOf, bitsOf, rolesOf } from '../policy/resolve.js'
-import { decide as permit, filters as policyFilters } from '../policy/decide.js'
+import { decide as permit, filters as policyFilters, lineOf } from '../policy/decide.js'
+import { lineageFilters, parentOf } from './lineage.js'
 import { CAPS, HEX64, KIND, MAX_GRANT_S, SKEW_S, contentOf, dTag, newestPer, required, tagOf, verified } from './records.js'
 
 const GRANTEE = /^([0-9a-f]{64}|role\.[a-z0-9-]{1,32}|server|\*)$/
@@ -85,14 +86,17 @@ function defeats(block, grant, subject, state, delegation) {
   return positionOf(state, grant.author) <= positionOf(state, block.author)
 }
 
-export function decide({ events, delegation, subject, scope = null, guest = null, now, verify }) {
+export function decide({ events, delegation, subject, scope = null, guest = null, parents = null, now, verify }) {
   const refuse = (reason) => ({ allow: false, scope: null, reason, until: null, grant: null, needsPrompt: false })
   const cap = CAPS[delegation?.cap]
   if (!cap) return refuse('unknown capability')
   if (scope !== null && !cap.scopes.includes(scope)) return refuse('unknown scope')
   const alive = delegationState({ events, delegation, now, verify })
   if (!alive.live) return refuse(alive.reason)
-  const state = policyState({ events, delegation, now, verify })
+  const line = parentOf({ events, server: delegation.server, channel: delegation.channel, parents, verify })
+  if (!line.known) return refuse('the parent of this thread is not known yet')
+  const resolved = policyState({ events, delegation, now, verify })
+  const state = line.parent ? { ...resolved, parents: new Map([[delegation.channel, line.parent]]) } : resolved
   const ask = (who, permission) => permit({ state, server: delegation.server, channel: delegation.channel, now, subject: who, permission })
   if (!ask(delegation.owner, 'cap-host:' + delegation.cap).allow) return refuse('the sharer may no longer share here')
   const member = ask(subject, 'cap-view:' + delegation.cap)
@@ -102,7 +106,7 @@ export function decide({ events, delegation, subject, scope = null, guest = null
   const mine = grants.filter((g) => covers(g.grantee, subject, state) && mayGrant(g, delegation, state))
   const open = mine.filter((g) => !blocks.some((b) => defeats(b, g, subject, state, delegation)))
   if (!open.length) return refuse(mine.length ? 'access was revoked' : 'no grant')
-  const muted = !!state.muted.get(delegation.channel)?.has(subject)
+  const muted = lineOf(state, delegation.channel).some((id) => state.muted.get(id)?.has(subject))
   const usable = open.filter((g) => !(muted && g.scope === cap.strong))
   const enough = usable.filter((g) => scope !== cap.strong || g.scope === cap.strong)
   if (!enough.length) return refuse(muted && open.some((g) => g.scope === cap.strong) ? 'muted' : 'no grant')
@@ -126,6 +130,7 @@ export function filters({ events, delegation, guests = [], now, verify }) {
   const granters = [...new Set([delegation.owner, state.owner, ...delegation.admins, ...admins])].sort()
   return [
     ...policyFilters({ server: delegation.server, state }),
+    ...lineageFilters({ events, server: delegation.server, channel: delegation.channel, verify }),
     { kinds: [KIND], authors: granters, '#r': [delegation.session], limit: 500 },
     ...(guests.length ? [{ kinds: [KIND], authors: [...new Set(guests.map((g) => g.subject))].sort(), '#d': guests.map((g) => dTag.guest(delegation.session, g.key)).sort(), limit: 100 }] : [])
   ]

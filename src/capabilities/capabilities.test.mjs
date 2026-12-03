@@ -2,6 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { finalizeEvent, generateSecretKey, getPublicKey, verifyEvent } from 'nostr-tools'
+import { EVERYONE } from '../policy/bits.js'
 import { CLOSED_AFTER_MS, REDUCED_AFTER_MS, auditReaders, decide, delegationState, dTag, filters, health, needsPrompt, quorum } from './index.js'
 
 const NOW = 1800000000000
@@ -205,6 +206,61 @@ test('cap-filters: policy, grants from granters and each guest session key', () 
   assert.deepEqual(list.at(-1)['#d'], ['zellous-guest:' + w.session + ':' + key])
 })
 
+function threaded() {
+  const w = world()
+  const channel = 'th-' + w.other.pubkey.slice(0, 16) + '-abc123'
+  w.delegation.channel = channel
+  const deny = (on) => w.event(w.owner, 'zellous-override:' + w.server + ':' + on + ':' + EVERYONE, { allow: [], deny: ['cap-view:terminal'] })
+  const thread = (author, parent, at = 0) => w.event(author, 'zellous-thread:' + w.server + ':' + channel, { id: channel, parentChannelId: parent, name: 't' }, { at })
+  const base = [w.roles(), w.grant(w.owner, { user: w.guest.pubkey }, 'view'), w.grant(w.owner, { user: w.other.pubkey }, 'view')]
+  return { w, channel, deny, thread, base }
+}
+
+test('cap-thread: a share in a member thread inherits what the parent channel denies', () => {
+  const { w, deny, thread, base } = threaded()
+  assert.equal(w.ask([...base, thread(w.other, 'quiet'), deny('elsewhere')]).scope, 'view')
+  assert.equal(w.ask([...base, thread(w.other, 'quiet'), deny('quiet')]).scope, null)
+  assert.equal(w.ask([...base, thread(w.other, 'open', -50), thread(w.other, 'quiet'), deny('quiet')]).scope, null)
+})
+
+test('cap-thread-unknown: a thread whose parent was not read gives nothing', () => {
+  const { w, channel, thread, base } = threaded()
+  assert.match(w.ask(base).reason, /parent of this thread/)
+  assert.equal(w.ask([...base, thread(w.admin, 'open')]).scope, null)
+  assert.equal(w.ask(base, w.guest.pubkey, { parents: new Map([[channel, 'open']]) }).scope, 'view')
+})
+
+test('cap-thread-author: only the member who started a thread says where it hangs', () => {
+  const { w, deny, thread, base } = threaded()
+  assert.equal(w.ask([...base, thread(w.other, 'quiet', -50), thread(w.admin, 'open'), deny('quiet')]).scope, null)
+})
+
+test('cap-thread-listed: a sub channel listed by the server owner inherits too', () => {
+  const w = world()
+  w.delegation.channel = 'sub'
+  const list = (author) => w.event(author, 'zellous-channels:' + w.server, { categories: [], channels: [{ id: 'quiet' }, { id: 'sub', parentChannelId: 'quiet' }] })
+  const deny = w.event(w.owner, 'zellous-override:' + w.server + ':quiet:' + EVERYONE, { allow: [], deny: ['cap-view:terminal'] })
+  const base = [w.roles(), w.grant(w.owner, { user: w.guest.pubkey }, 'view'), deny]
+  assert.equal(w.ask([...base, list(w.other)]).scope, 'view')
+  assert.equal(w.ask([...base, list(w.owner)]).scope, null)
+})
+
+test('cap-thread-mute: a mute in the parent channel takes input in its threads', () => {
+  const { w, thread, base } = threaded()
+  const events = [...base, thread(w.other, 'general'), w.grant(w.owner, { user: w.guest.pubkey }, 'input', { at: 1 })]
+  assert.equal(w.ask(events, w.guest.pubkey, { scope: 'input' }).scope, 'input')
+  assert.equal(w.ask([...events, w.mute(w.owner, w.guest.pubkey)], w.guest.pubkey, { scope: 'input' }).reason, 'muted')
+})
+
+test('cap-thread-filters: the channel list and the thread are asked for, the thread by its author once seen', () => {
+  const { w, channel, thread } = threaded()
+  const ask = (events) => filters({ events, delegation: w.delegation, now: NOW, verify: verifyEvent })
+  const d = 'zellous-thread:' + w.server + ':' + channel
+  assert.ok(ask([]).some((f) => f['#d']?.[0] === 'zellous-channels:' + w.server && f.authors[0] === w.owner.pubkey))
+  assert.equal(ask([]).find((f) => f['#d']?.[0] === d).authors, undefined)
+  assert.deepEqual(ask([thread(w.other, 'quiet')]).find((f) => f['#d']?.[0] === d).authors, [w.other.pubkey])
+})
+
 test('cap-health: reads go stale after 60 s and close after 120 s, on a quorum of relays', () => {
   assert.deepEqual([quorum(3), quorum(4), quorum(8)], [2, 3, 5])
   assert.equal(health({ lastGoodRead: null, now: NOW }), 'closed')
@@ -218,7 +274,7 @@ test('cap-pure: time and signature checking come from the caller, and nothing re
   assert.throws(() => decide({ events: [], delegation: w.delegation, subject: w.guest.pubkey, verify: verifyEvent }), /now required/)
   assert.throws(() => decide({ events: [], delegation: w.delegation, subject: w.guest.pubkey, now: NOW }), /verify required/)
   assert.throws(() => health({ lastGoodRead: 0 }), /now required/)
-  for (const name of ['index.js', 'records.js', 'decide.js', 'health.js']) {
+  for (const name of ['index.js', 'records.js', 'decide.js', 'health.js', 'lineage.js']) {
     const source = await readFile(new URL(name, import.meta.url), 'utf8')
     assert.doesNotMatch(source, /Date\.now|new Date|fetch\(|WebSocket|localStorage|node:|from '[^.]/, name)
   }
