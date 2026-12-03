@@ -59,7 +59,7 @@ const defaultCreatePeerConnection = (config) => new RTCPeerConnection(config);
 
 export class VoiceSession extends EventTarget {
   constructor({
-    fsm, xstate, relayPool, auth, mediaDevices, bans = null, serverId = '',
+    fsm, xstate, relayPool, auth, mediaDevices, bans = null, channelIdOf = (name) => name, serverId = '',
     onAudioTrack = null, onVideoTrack = null, createPeerConnection = defaultCreatePeerConnection,
     pttMode = true, micSensitivity = SPEAKER_ACTIVE_RMS, noiseSuppression = true,
     echoCancellation = true, autoGainControl = true, audioQuality = DEFAULT_AUDIO_QUALITY, dtx = false, fec = true, audioSettings = null,
@@ -67,7 +67,7 @@ export class VoiceSession extends EventTarget {
   }) {
     super();
     if (!fsm || !xstate || !relayPool || !auth || !mediaDevices) throw new Error('VoiceSession: missing deps');
-    this.fsm = fsm; this.xstate = xstate; this.pool = relayPool; this.auth = auth; this.md = mediaDevices; this.bans = bans;
+    this.fsm = fsm; this.xstate = xstate; this.pool = relayPool; this.auth = auth; this.md = mediaDevices; this.bans = bans; this.channelIdOf = channelIdOf;
     this.serverId = serverId;
     this.onAudioTrack = onAudioTrack; this.onVideoTrack = onVideoTrack;
     this.createPeerConnection = createPeerConnection;
@@ -310,6 +310,7 @@ export class VoiceSession extends EventTarget {
   }
 
   async connect(channelName, { displayName = 'Guest' } = {}) {
+    if (!this._may(this.auth.pubkey, 'voice-join', channelName)) { this._emit('removed', { reason: 'permission' }); return; }
     if (!this.actor) this._initActor();
     if (!this.actor.getSnapshot().can({ type: 'connect' })) await this.disconnect();
     const epoch = ++this._epoch;
@@ -408,8 +409,14 @@ export class VoiceSession extends EventTarget {
 
   toggleMic() { const r = this.setMuted(!this.muted); this.userMuted = this.muted; this._scheduleMutePresence(); return r; }
 
+  _may(pubkey, permission, channelName = this.channelName) {
+    if (!this.bans?.can || !this.serverId || !pubkey) return true;
+    return this.bans.can(this.serverId, pubkey, permission, this.channelIdOf(channelName));
+  }
+
   async setCamera(on) {
     const want = !!on;
+    if (want && !this._may(this.auth.pubkey, 'voice-video')) { this._emit('media-warning', { message: 'you do not have permission to use the camera in this channel' }); return; }
     if (want && this.screenSharing) await this.setScreen(false);
     if (want === !!this.cameraStream) return;
     if (!want) {
@@ -439,6 +446,7 @@ export class VoiceSession extends EventTarget {
       if (this.cameraStream) await this.setCamera(false);
       return;
     }
+    if (!this._may(this.auth.pubkey, 'screen-share')) { this._emit('media-warning', { message: 'you do not have permission to share your screen in this channel' }); return; }
     if (!this.md || typeof this.md.getDisplayMedia !== 'function') { this._emit('media-warning', { message: 'screen sharing is not available in this browser' }); return; }
     let stream;
     const sound = this.audioSettings.screenAudio;
@@ -786,16 +794,17 @@ export class VoiceSession extends EventTarget {
   }
 
   peerSilenced(pubkey) {
-    return this.deafened || this.serverDeafened || !this.livePlaybackOpen || !!(this.serverId && this.bans?.voiceMod?.(this.serverId, pubkey)?.mute);
+    return this.deafened || this.serverDeafened || !this.livePlaybackOpen || !!(this.serverId && this.bans?.voiceMod?.(this.serverId, pubkey)?.mute) || !this._may(pubkey, 'voice-speak');
   }
 
   _applyVoiceMod() {
     const mine = this.bans.voiceMod?.(this.serverId, this.auth.pubkey);
-    const muted = !!mine?.mute, deaf = !!mine?.deaf;
+    const denied = !this._may(this.auth.pubkey, 'voice-speak');
+    const muted = !!mine?.mute || denied, deaf = !!mine?.deaf;
     if (muted !== this.serverMuted || deaf !== this.serverDeafened) {
       if (muted) { this.setMuted(true); this.userMuted = true; this._scheduleMutePresence(); }
       this.serverMuted = muted; this.serverDeafened = deaf;
-      this._emit('server-voice', { mute: muted, deaf });
+      this._emit('server-voice', { mute: muted, deaf, permission: denied });
     }
     this._applyPlaybackMute();
     if (mine?.moveTo && mine.moveAt >= this.joinTs && mine.moveAt > this._movedAt && mine.moveTo !== this.channelName) {
@@ -814,7 +823,10 @@ export class VoiceSession extends EventTarget {
 
   audioContext() { return this._ensureAudioCtx(); }
 
-  playClip(buffer, gain) { return playClip(this, buffer, gain); }
+  playClip(buffer, gain) {
+    if (!this._may(this.auth.pubkey, 'voice-speak')) { this._emit('media-warning', { message: 'you do not have permission to play sounds in this channel' }); return false; }
+    return playClip(this, buffer, gain);
+  }
 
   clipReadiness() { return clipReadiness(this); }
 
@@ -824,7 +836,12 @@ export class VoiceSession extends EventTarget {
 
   remoteKeys() { return [...this.peers.keys(), ...this.relayed.keys()]; }
 
-  getParticipants() { return Array.from(this.participants, ([key, p]) => ({ ...p, key, pubkey: p.isLocal ? this.auth.pubkey : this.sfu.pubkeyByShortId.get(key) || null })); }
+  getParticipants() {
+    return Array.from(this.participants, ([key, p]) => {
+      const pubkey = p.isLocal ? this.auth.pubkey : this.sfu.pubkeyByShortId.get(key) || null;
+      return { ...p, key, pubkey, hasVideo: !!p.hasVideo && (this._may(pubkey, 'voice-video') || this._may(pubkey, 'screen-share')) };
+    });
+  }
 
   linkStats() { return readLinkStats(this); }
 
@@ -899,22 +916,27 @@ export class VoiceSession extends EventTarget {
     if (!this.bans || this._banEnforceHandler) return;
     this._banEnforceHandler = () => this._enforceBans();
     this.bans.addEventListener('updated', this._banEnforceHandler);
+    this.bans.policy?.addEventListener('updated', this._banEnforceHandler);
   }
 
   _unsubscribeBanEnforcement() {
-    if (this._banEnforceHandler) { this.bans?.removeEventListener('updated', this._banEnforceHandler); this._banEnforceHandler = null; }
+    if (this._banEnforceHandler) { this.bans?.removeEventListener('updated', this._banEnforceHandler); this.bans?.policy?.removeEventListener('updated', this._banEnforceHandler); this._banEnforceHandler = null; }
   }
 
   _enforceBans() {
     if (!this.bans || !this.serverId) return;
     if (!this.roomId) return;
     const me = this.auth.pubkey;
-    const reason = this.bans.isBanned(this.serverId, me) ? 'ban' : this.bans.isTimedOut(this.serverId, me) ? 'timeout' : this.bans.isKicked?.(this.serverId, me, this.joinTs) && this.bans.kickedAt(this.serverId, me) > this._kickSeen ? 'kick' : '';
+    const reason = this.bans.isBanned(this.serverId, me) ? 'ban' : this.bans.isTimedOut(this.serverId, me) ? 'timeout' : this.bans.isKicked?.(this.serverId, me, this.joinTs) && this.bans.kickedAt(this.serverId, me) > this._kickSeen ? 'kick' : !this._may(me, 'voice-join') ? 'permission' : '';
     if (reason === 'kick') this._kickSeen = this.bans.kickedAt(this.serverId, me);
     if (reason) { this._emit('removed', { reason }); this.disconnect(); return; }
     this._applyVoiceMod();
+    if (this.cameraStream && !this._may(me, this.screenSharing ? 'screen-share' : 'voice-video')) {
+      this._emit('media-warning', { message: 'your video was stopped: you no longer have permission to share it here' });
+      if (this.screenSharing) this.setScreen(false); else this.setCamera(false);
+    }
     for (const pk of Array.from(this.peers.keys())) {
-      if (this.bans.isBanned(this.serverId, pk) || this.bans.isTimedOut(this.serverId, pk) || this.bans.isKicked?.(this.serverId, pk)) this._closePeer(pk);
+      if (this.bans.isBanned(this.serverId, pk) || this.bans.isTimedOut(this.serverId, pk) || this.bans.isKicked?.(this.serverId, pk) || !this._may(pk, 'voice-join')) this._closePeer(pk);
     }
   }
 
@@ -975,6 +997,7 @@ export class VoiceSession extends EventTarget {
   _maybeConnect(peerPubkey, force = false) {
     if (!peerPubkey || peerPubkey === this.auth.pubkey || this.peers.has(peerPubkey)) return;
     if (this.bans && this.serverId && (this.bans.isBanned?.(this.serverId, peerPubkey) || this.bans.isTimedOut?.(this.serverId, peerPubkey) || this.bans.isKicked?.(this.serverId, peerPubkey))) return;
+    if (!this._may(peerPubkey, 'voice-join')) return;
 
     if (!force && !this._sfuShouldHaveConnectionTo(peerPubkey)) return;
     this._cancelReconnect(peerPubkey);

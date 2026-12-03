@@ -67,6 +67,10 @@ export class Bans extends EventTarget {
     return !!expiry && expiry > nowSec();
   }
 
+  can(serverId, pubkey, permission, channelId = null) {
+    return !serverId || this.policy.decide(serverId, pubkey, permission, { channel: channelId }).allow;
+  }
+
   sendRefusal(serverId, channelId, pubkey) {
     const verdict = this.policy.decide(serverId, pubkey, 'send', { channel: channelId });
     if (verdict.allow) return '';
