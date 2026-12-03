@@ -2,6 +2,7 @@ import { registerProtocol } from './registry.js';
 import { dtag, replaceableTs } from '../dtag.js';
 import { deriveRoomId } from '../voice-room-id.js';
 import { parseGuestsContent, parseEdge, createGuestStore, GUEST_EDGE_KIND, guestsDtag } from '../voice-guests-schema.js';
+import { parseBridgeLimits, bridgeLimitsFresh } from '../voice-bridge-limits-schema.js';
 import { parsePlayEvent, buildPlayContent, normalizeRadio, buildRadioContent, roleRank, createPlayLimiter } from '../soundboard-schema.js';
 
 export const VOICE_ROOMS_KIND = 30078;
@@ -15,6 +16,7 @@ const PRESENCE_PREFIX = 'zellous-voice:';
 const SOUND_PREFIX = dtag('sound', '');
 const RADIO_PREFIX = dtag('radio', '');
 const GUESTS_PREFIX = dtag('voice-guests', '');
+const LIMITS_PREFIX = dtag('voice-bridge-limits', '');
 
 export const createVoiceRooms = ({ relayPool, auth, roles = null, now = () => Date.now() }) => {
   const listeners = new Set();
@@ -82,6 +84,15 @@ export const createVoiceRooms = ({ relayPool, auth, roles = null, now = () => Da
     scheduleGuests(room);
   };
 
+  const ingestLimits = (room, event) => {
+    if (event.pubkey !== String(room.serverId).split(':')[0].toLowerCase()) return;
+    if (room.limits && room.limits.created >= event.created_at) return;
+    const parsed = parseBridgeLimits(event.content);
+    if (!parsed) return;
+    room.limits = { created: event.created_at, parsed };
+    notify('occupants', { serverId: room.serverId, channelName: room.channelName });
+  };
+
   const ingestEdge = (event, live) => {
     const edge = parseEdge(event);
     if (!edge) return;
@@ -111,6 +122,7 @@ export const createVoiceRooms = ({ relayPool, auth, roles = null, now = () => Da
     else if (d.startsWith(SOUND_PREFIX)) { roomId = d.slice(SOUND_PREFIX.length); handler = ingestSound; }
     else if (d.startsWith(RADIO_PREFIX)) { roomId = d.slice(RADIO_PREFIX.length); handler = ingestRadio; }
     else if (d.startsWith(GUESTS_PREFIX)) { const gr = roomOf(d.slice(GUESTS_PREFIX.length)); if (gr) ingestGuests(stateOf(gr), event); return; }
+    else if (d.startsWith(LIMITS_PREFIX)) { const lr = roomOf(d.slice(LIMITS_PREFIX.length)); if (lr) ingestLimits(stateOf(lr), event); return; }
     const room = roomId && roomOf(roomId);
     if (!room) return;
     let data;
@@ -155,7 +167,7 @@ export const createVoiceRooms = ({ relayPool, auth, roles = null, now = () => Da
       watches.set(serverId, watching);
       ids.forEach((id, i) => { const kept = rooms.get(id); if (kept) kept.channelName = names[i]; else rooms.set(id, stateOf({ serverId, channelName: names[i], roomId: id })); });
       if (!ids.length) { relayPool.unsubscribe(subId); relayPool.unsubscribe(EDGE_SUB + subId); watches.delete(serverId); stopSweeperIfIdle(); return; }
-      const d = ids.flatMap((id) => [PRESENCE_PREFIX + id, dtag('sound', id), dtag('radio', id), guestsDtag(id)]);
+      const d = ids.flatMap((id) => [PRESENCE_PREFIX + id, dtag('sound', id), dtag('radio', id), guestsDtag(id), dtag('voice-bridge-limits', id)]);
       relayPool.subscribe(subId, [{ kinds: [VOICE_ROOMS_KIND], '#d': d, limit: 200 }], onEvent);
       relayPool.subscribe(EDGE_SUB + subId, [{ kinds: [GUEST_EDGE_KIND], '#r': ids }], (event) => ingestEdge(event, watching.caughtUp), relayPool.eoseFromAll(() => { watching.caughtUp = true; }, EDGE_CATCH_UP_MS));
       ensureSweeper();
@@ -178,6 +190,10 @@ export const createVoiceRooms = ({ relayPool, auth, roles = null, now = () => Da
     guests(serverId, channelName) {
       const room = findRoom(serverId, channelName);
       return room ? room.guests.view(now()) : [];
+    },
+    bridgeLimits(serverId, channelName) {
+      const room = findRoom(serverId, channelName);
+      return room && room.limits && bridgeLimitsFresh(room.limits.created, now()) ? room.limits.parsed : null;
     },
     bridgeKeys(serverId, channelName) {
       const room = findRoom(serverId, channelName);
