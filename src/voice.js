@@ -1286,9 +1286,8 @@ export class VoiceSession extends EventTarget {
     if (peer._stallInterval) clearInterval(peer._stallInterval);
     try { peer.dc?.close(); } catch {}
     try { peer.pc?.close(); } catch {}
-    if (peer.audioEl) { peer.audioEl.srcObject = null; peer.audioEl.remove(); }
+    this._releaseAudio(peerPubkey, peer, this.relayed.get(peerPubkey));
     try { peer.fsm?.stop?.(); } catch {}
-    this._detachAnalyzer(peerPubkey);
     for (const [src, entry] of Array.from(this.relayed)) if (entry.via === peerPubkey) this._dropRelayed(src);
     if (peer.hubTimer) clearTimeout(peer.hubTimer);
     if (peer.offerTimer) clearTimeout(peer.offerTimer);
@@ -1333,9 +1332,18 @@ export class VoiceSession extends EventTarget {
 
   _dropRelayed(source) {
     const entry = this.relayed.get(source); if (!entry) return;
-    if (entry.audioEl) { entry.audioEl.srcObject = null; entry.audioEl.remove(); }
-    this._detachAnalyzer(source);
     this.relayed.delete(source);
+    this._releaseAudio(source, entry, this.peers.get(source));
+  }
+
+  _releaseAudio(pubkey, leaving, staying) {
+    const el = leaving.audioEl;
+    const shared = !!el && staying?.audioEl === el;
+    if (el && !shared) { el.srcObject = null; el.remove(); }
+    this._detachAnalyzer(pubkey);
+    if (!staying?.remoteStream) return;
+    if (shared && el.srcObject !== staying.remoteStream) el.srcObject = staying.remoteStream;
+    this._attachAnalyzer(pubkey, staying.remoteStream);
   }
 
   _renegotiate(peerPubkey, peer) {
