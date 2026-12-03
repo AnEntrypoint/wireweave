@@ -4,6 +4,7 @@ import { bridgeChannelsDtag, mergeBridgeChannels, parseBridgeChannels } from './
 import { hexChannelId } from './channel-hex.js';
 import { mayPublishBridgeChannels } from './policy/decide.js';
 import { ownerOf } from './policy/resolve.js';
+import { mayList } from './policy/listing.js';
 import { MEMBER_THREAD_PARENTS, THREADS_PER_AUTHOR, THREAD_NAME_MAX, applyThreadEvent, composeThreads, emptyThreadStore, newThreadId, threadFilter, threadTag } from './channel-threads.js';
 
 const CHANNELS_EOSE_WAIT_MS = 4000;
@@ -78,6 +79,16 @@ export class Channels extends EventTarget {
     this._emit('bridged', { serverId });
   }
 
+  _listable(composed) {
+    if (!composed.some((c) => c.restricted)) return composed;
+    const state = this.policy?.state(this.serverId) || null;
+    const shown = composed.filter((c) => mayList({ channels: composed, channelId: c.id, subject: this.auth.pubkey, owner: ownerOf(this.serverId), state }));
+    const kept = new Set(shown.map((c) => c.categoryId));
+    const emptied = new Set(composed.map((c) => c.categoryId).filter((id) => id && !kept.has(id)));
+    this.categories = this.categories.filter((c) => !emptied.has(c.id));
+    return shown;
+  }
+
   _compose(base) {
     const merged = mergeBridgeChannels({ channels: base, categories: this._ownCategories() }, this._bridged());
     if (this.serverId) this._noteBridged(this.serverId, merged.channels.filter((c) => c.bridged).map((c) => c.id));
@@ -88,7 +99,7 @@ export class Channels extends EventTarget {
       isRefused: (pk, parentId, atSec) => !!this.bans?.channelRefuses(this.serverId, parentId, pk, 'thread', atSec)
     });
     this.policy?.setParents(this.serverId, new Map(composed.filter((c) => c.parentChannelId).map((c) => [c.id, c.parentChannelId])));
-    return composed;
+    return this._listable(composed);
   }
 
   _ingestBridge(serverId, event) {

@@ -72,7 +72,7 @@ export class Unread extends EventTarget {
         stamps.set(serverId, event.created_at);
         let data; try { data = JSON.parse(event.content); } catch { return; }
         if (!data || !Array.isArray(data.channels) || !Array.isArray(data.categories)) return;
-        this._otherChannels.set(serverId, normalizeChannelData(data).channels.filter((c) => c && c.id && c.type !== 'voice').map((c) => c.id));
+        this._otherChannels.set(serverId, normalizeChannelData(data).channels.filter((c) => c && c.id && c.type !== 'voice' && (!c.restricted || ownerOf(serverId) === this.auth?.pubkey)).map((c) => c.id));
         this._scheduleOthers(ids, key);
       },
       this.pool.eoseFromAll(() => this._scheduleOthers(ids, key), 4000));
