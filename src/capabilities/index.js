@@ -3,4 +3,5 @@ export { decide, needsPrompt, delegationState, policyState, auditReaders, filter
 export { readDelegation, shares, shareFilters, allowedRelay, MIN_RELAYS, MAX_RELAYS } from './delegation.js'
 export { grantFor, adminBlockFor, guestPassFor, challengeAnswerFor, roomForHost, readWatchers, granteeOf, TERMINAL_FRAME, CHALLENGE_KIND, MAX_GUEST_S } from './guest.js'
 export { createPairing, pairFilters, readPairAnswer, delegationFor, fingerprint, macInput, PAIR_PREFIX, PAIR_TTL_S, PAIR_SETTLE_MS } from './pairing.js'
+export { askFor, askFilters, readAsks, createAskBook, ASK_TTL_S, ASKS_PER_WINDOW, ASK_WINDOW_MS } from './ask.js'
 export { health, quorum, PROBE_MS, REDUCED_AFTER_MS, CLOSED_AFTER_MS } from './health.js'
