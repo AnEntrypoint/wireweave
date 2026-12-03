@@ -39,7 +39,7 @@ export function parentOf({ events, server, channel, parents = null, verify }) {
   const given = parents?.get(channel)
   if (given) return { known: true, parent: given }
   const entry = listed(events, server, channel, verify)
-  if (entry) return { known: true, parent: entry.parentChannelId ?? null }
+  if (entry) return { known: true, parent: typeof entry.parentChannelId === 'string' && entry.parentChannelId ? entry.parentChannelId : null }
   if (!isMemberThread(channel)) return { known: true, parent: null }
   const thread = threadEvent(events, server, channel, verify)
   return thread ? { known: true, parent: contentOf(thread).parentChannelId } : { known: false, parent: null }

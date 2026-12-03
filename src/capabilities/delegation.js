@@ -18,7 +18,7 @@ export function allowedRelay(url) {
   }
 }
 
-const words = (value) => String(value ?? '').replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2066-\u2069]/g, '').trim().slice(0, 80)
+const words = (value) => (typeof value === 'string' ? value : '').replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2066-\u2069]/g, '').trim().slice(0, 80)
 const portFits = (cap, port) => (cap === 'forward' ? Number.isInteger(port) && port > 0 && port < 65536 : port === undefined || port === null)
 
 export function readDelegation(event, { now, verify }) {
@@ -33,8 +33,8 @@ export function readDelegation(event, { now, verify }) {
   const c = contentOf(event)
   if (!c || c.v !== 1) return refuse('unreadable')
   if (c.revoked) return refuse('ended by its owner')
-  if (c.session !== session || !HEX64.test(c.host || '')) return refuse('names no host for this session')
-  const cap = Object.hasOwn(CAPS, c.cap) ? CAPS[c.cap] : null
+  if (c.session !== session || typeof c.host !== 'string' || !HEX64.test(c.host)) return refuse('names no host for this session')
+  const cap = typeof c.cap === 'string' && Object.hasOwn(CAPS, c.cap) ? CAPS[c.cap] : null
   if (!cap || !portFits(c.cap, c.port)) return refuse('names no known capability')
   if (!Array.isArray(c.scopes) || !c.scopes.length || !c.scopes.every((s) => cap.scopes.includes(s))) return refuse('names no usable scope')
   if (!Number.isInteger(c.exp) || c.exp <= seconds) return refuse('expired')

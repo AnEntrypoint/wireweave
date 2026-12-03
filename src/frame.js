@@ -71,29 +71,45 @@ export const fragment = (payload, { messageId, mtu = MTU_DEFAULT }) => {
 
 const DEFAULT_STALE_MS = 10000;
 const DEFAULT_MAX_IN_FLIGHT = 256;
+const DEFAULT_MAX_BYTES = 64 * 1024 * 1024;
+const PART_OVERHEAD = 64;
 
 export class Reassembler {
-  constructor({ staleMs = DEFAULT_STALE_MS, maxInFlight = DEFAULT_MAX_IN_FLIGHT } = {}) {
+  constructor({ staleMs = DEFAULT_STALE_MS, maxInFlight = DEFAULT_MAX_IN_FLIGHT, maxBytes = DEFAULT_MAX_BYTES } = {}) {
     this.staleMs = staleMs;
     this.maxInFlight = maxInFlight;
+    this.maxBytes = maxBytes;
     this.sets = new Map();
+    this.held = 0;
   }
+
+  _drop(id) {
+    const set = this.sets.get(id);
+    if (!set) return;
+    this.held -= set.bytes + set.parts.size * PART_OVERHEAD;
+    this.sets.delete(id);
+  }
+
+  pendingBytes() { return this.held; }
 
   sweep(now = Date.now()) {
     let evicted = 0;
     for (const [id, set] of this.sets) {
-      if (now - set.lastSeen > this.staleMs) { this.sets.delete(id); evicted++; }
+      if (now - set.lastSeen > this.staleMs) { this._drop(id); evicted++; }
     }
     return evicted;
   }
 
   _evictOldestIfOverCap() {
-    if (this.sets.size <= this.maxInFlight) return;
+    if (this.sets.size > this.maxInFlight) this._evictOldest();
+  }
+
+  _evictOldest() {
     let oldestId = null, oldestTs = Infinity;
     for (const [id, set] of this.sets) {
       if (set.lastSeen < oldestTs) { oldestTs = set.lastSeen; oldestId = id; }
     }
-    if (oldestId !== null) this.sets.delete(oldestId);
+    if (oldestId !== null) this._drop(oldestId);
   }
 
   feed(rawFragment) {
@@ -107,22 +123,30 @@ export class Reassembler {
 
     let set = this.sets.get(messageId);
     if (!set) {
-      set = { fragmentCount, totalPayloadLength, parts: new Map(), received: 0, lastSeen: now };
+      set = { fragmentCount, totalPayloadLength, parts: new Map(), received: 0, bytes: 0, lastSeen: now };
       this.sets.set(messageId, set);
       this._evictOldestIfOverCap();
     } else if (set.fragmentCount !== fragmentCount || set.totalPayloadLength !== totalPayloadLength) {
 
-      set = { fragmentCount, totalPayloadLength, parts: new Map(), received: 0, lastSeen: now };
+      this._drop(messageId);
+      set = { fragmentCount, totalPayloadLength, parts: new Map(), received: 0, bytes: 0, lastSeen: now };
       this.sets.set(messageId, set);
     }
 
     set.lastSeen = now;
     if (!set.parts.has(fragmentIndex)) {
-      set.parts.set(fragmentIndex, u8.subarray(HEADER_BYTES));
+      const part = u8.subarray(HEADER_BYTES);
+      set.parts.set(fragmentIndex, part);
       set.received++;
+      set.bytes += part.byteLength;
+      this.held += part.byteLength + PART_OVERHEAD;
     }
 
-    if (set.received < set.fragmentCount) return null;
+    if (set.received < set.fragmentCount) {
+      while (this.held > this.maxBytes && this.sets.size) this._evictOldest();
+      return null;
+    }
+    if (set.bytes !== set.totalPayloadLength) { this._drop(messageId); return null; }
 
     const out = new Uint8Array(set.totalPayloadLength);
     let offset = 0;
@@ -131,7 +155,7 @@ export class Reassembler {
       out.set(part, offset);
       offset += part.byteLength;
     }
-    this.sets.delete(messageId);
+    this._drop(messageId);
     return out;
   }
 

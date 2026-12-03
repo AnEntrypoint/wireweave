@@ -6,7 +6,7 @@ export const TERMINAL_FRAME = Object.freeze({ STDIN: 0, STDOUT: 1, STDERR: 2, EX
 const MAX_WATCHERS = 200
 const encoder = new TextEncoder()
 
-const words = (value, length) => String(value ?? '').replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2066-\u2069]/g, '').slice(0, length)
+const words = (value, length) => (typeof value === 'string' ? value : '').replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2066-\u2069]/g, '').slice(0, length)
 const seconds = (now) => {
   if (!Number.isFinite(now)) throw new Error('capabilities: now required, in milliseconds')
   return Math.floor(now / 1000)
@@ -57,7 +57,7 @@ export function readWatchers(text, cap) {
   const scopes = CAPS[cap]?.scopes || []
   if (!view || !Array.isArray(view.watchers) || !scopes.includes(view.you?.scope)) return null
   return {
-    watchers: view.watchers.slice(0, MAX_WATCHERS).filter((w) => HEX64.test(w?.pubkey || '') && scopes.includes(w.scope)).map((w) => ({ pubkey: w.pubkey, scope: w.scope })),
+    watchers: view.watchers.slice(0, MAX_WATCHERS).filter((w) => typeof w?.pubkey === 'string' && HEX64.test(w.pubkey) && scopes.includes(w.scope)).map((w) => ({ pubkey: w.pubkey, scope: w.scope })),
     you: { scope: view.you.scope, until: Number.isFinite(view.you.until) ? view.you.until : 0 },
     state: view.state === 'full' ? 'full' : 'reduced',
     reason: words(view.reason, 200),

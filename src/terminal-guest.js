@@ -43,7 +43,7 @@ export class TerminalGuest extends EventTarget {
       this._set('connecting')
       this.pool = new RelayPool({ relays: delegation.relays, verifyEvent: nostrTools.verifyEvent, autoRotate: false, fallbackRelays: [] })
       this.pool.connect()
-      this.data = createDataSession({ fsm: this.fsm, xstate: this.xstate, relayPool: this.pool, auth: this.auth, namespace: NAMESPACE, ...(this.createPeerConnection ? { createPeerConnection: this.createPeerConnection } : {}) })
+      this.data = createDataSession({ fsm: this.fsm, xstate: this.xstate, relayPool: this.pool, auth: this.auth, namespace: NAMESPACE, maxReassemblyBytes: 0, ...(this.createPeerConnection ? { createPeerConnection: this.createPeerConnection } : {}) })
       const connect = this.data._maybeConnect.bind(this.data)
       this.data._maybeConnect = (peer) => { if (peer === delegation.host && this.state !== 'ended') connect(peer) }
       this.data.addEventListener('data', (e) => this._frame(e.detail))
@@ -80,7 +80,8 @@ export class TerminalGuest extends EventTarget {
 
   async _frame({ peerPubkey, data, unreliable }) {
     if (unreliable || peerPubkey !== this.delegation.host || this.state === 'ended') return
-    const bytes = new Uint8Array(data.buffer ?? data, data.byteOffset ?? 0, data.byteLength)
+    if (!(data instanceof ArrayBuffer) && !ArrayBuffer.isView(data)) return
+    const bytes = ArrayBuffer.isView(data) ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength) : new Uint8Array(data)
     if (!bytes.length) return
     const type = bytes[0]
     const body = bytes.subarray(1)

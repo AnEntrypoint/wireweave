@@ -57,8 +57,8 @@ export async function readPairAnswer(event, pairing, { now, verify, words }) {
   if (tagOf(event, 'd') !== dTag.pair(pairing.id) || tagOf(event, 'p') !== pairing.user) return refuse('answers another pairing')
   const c = contentOf(event)
   if (!c || c.v !== 1) return refuse('unreadable')
-  if (c.host !== event.pubkey || !HEX64.test(c.session || '') || tagOf(event, 'r') !== c.session) return refuse('names no session of its own key')
-  const cap = Object.hasOwn(CAPS, c.cap) ? CAPS[c.cap] : null
+  if (c.host !== event.pubkey || typeof c.session !== 'string' || !HEX64.test(c.session) || tagOf(event, 'r') !== c.session) return refuse('names no session of its own key')
+  const cap = typeof c.cap === 'string' && Object.hasOwn(CAPS, c.cap) ? CAPS[c.cap] : null
   if (!cap || (c.cap === 'forward' ? !(Number.isInteger(c.port) && c.port > 0 && c.port < 65536) : c.port !== undefined)) return refuse('names no known capability')
   if (!Array.isArray(c.scopes) || !c.scopes.length || !c.scopes.every((s) => cap.scopes.includes(s))) return refuse('names no usable scope')
   if (typeof c.label !== 'string' || c.label.length > 200 || typeof c.dht !== 'string' || c.dht.length > 200) return refuse('unreadable')
