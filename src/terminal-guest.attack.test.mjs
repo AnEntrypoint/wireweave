@@ -73,6 +73,14 @@ test('atk-guest-frames: random frames from a hostile host never throw or reach t
   for (const size of t.seen.sizes) assert.ok(size.cols >= 1 && size.cols <= 500 && size.rows >= 1 && size.rows <= 200)
 })
 
+test('atk-guest-challenges: a host cannot keep a guest signing', async () => {
+  const t = guest()
+  let signed = 0
+  t.g.auth = { pubkey: 'e'.repeat(64), sign: async (event) => { signed += 1; return event } }
+  for (let i = 0; i < 500; i++) await t.send(9, JSON.stringify({ session: 'b'.repeat(64), nonce: 'f'.repeat(32) }))
+  assert.ok(signed >= 1 && signed <= 3, String(signed))
+})
+
 test('atk-delegation: delegation, pairing answer and thread events built to break the readers are refused', async () => {
   const owner = person()
   const server = owner.pubkey + ':srv'

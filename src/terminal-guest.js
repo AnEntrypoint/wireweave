@@ -8,6 +8,7 @@ import { contentOf } from './capabilities/records.js'
 const NAMESPACE = 'sharesies'
 const JOIN_MS = 30000
 const MAX_INPUT = 8192
+const MAX_CHALLENGES = 3
 const encoder = new TextEncoder()
 const decoder = new TextDecoder()
 const plain = (bytes) => decoder.decode(bytes).replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2066-\u2069]/g, '').slice(0, 200)
@@ -27,6 +28,7 @@ export class TerminalGuest extends EventTarget {
     this.state = 'idle'
     this.reason = ''
     this.view = null
+    this.challenges = 0
     this.pool = null
     this.data = null
   }
@@ -86,6 +88,7 @@ export class TerminalGuest extends EventTarget {
     const type = bytes[0]
     const body = bytes.subarray(1)
     if (type === FRAME.CHALLENGE) {
+      if (++this.challenges > MAX_CHALLENGES) return
       try {
         const answer = await this.auth.sign(challengeAnswerFor({ challenge: contentOf({ content: decoder.decode(body) }), delegation: this.delegation, peerKey: this.auth.pubkey, now: this.now() }))
         this._send(FRAME.AUTH, encoder.encode(JSON.stringify({ delegation: this.pass, answer })))
