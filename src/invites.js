@@ -1,6 +1,7 @@
 import { dtag, replaceableTs } from './dtag.js';
 import { resolve, ownerOf, POLICY_KIND } from './policy/resolve.js';
-import { decide, filters } from './policy/decide.js';
+import { decide, filters, admissionTag } from './policy/decide.js';
+import { KEEP_MAX } from './policy/admission.js';
 import { FUTURE_SKEW_S } from './policy/bits.js';
 
 const FETCH_MS = 6000;
@@ -101,10 +102,51 @@ export class Invites {
     return params.map((param) => ({ param, ...judgeInvite({ state, server: serverId, param, events: [...policy, ...about] }) })).filter((i) => i.author).sort((a, b) => b.createdAt - a.createdAt);
   }
 
-  async _publish(serverId, ns, param, body) {
-    const signed = await this.auth.sign({ kind: POLICY_KIND, created_at: replaceableTs(), tags: [['d', dtag(ns, serverId, param)], ['t', tagOf(serverId)]], content: JSON.stringify(body) });
+  async _publish(serverId, ns, param, body, tags = []) {
+    const signed = await this.auth.sign({ kind: POLICY_KIND, created_at: replaceableTs(), tags: [['d', dtag(ns, serverId, param)], ['t', tagOf(serverId)], ...tags], content: JSON.stringify(body) });
     if (!await this.pool.publishAndWait(signed)) throw new Error('no relay accepted it');
+    this.policy.ingest(serverId, signed);
     return signed;
+  }
+
+  _admitting(serverId, joiner, body) {
+    return this._publish(serverId, 'admit', joiner, body, [['s', serverId], ['t', admissionTag(serverId)]]);
+  }
+
+  async _screen(serverId) {
+    const gathered = await this._gather(serverId);
+    const tickets = await this._fetch(filters({ server: serverId, state: gathered.state }));
+    for (const event of tickets) this.policy.ingest(serverId, event);
+    const policy = [...gathered.policy, ...tickets];
+    return { ...gathered, policy, state: resolve({ events: policy, server: serverId, verify: () => true }) };
+  }
+
+  async screening(serverId) {
+    if (!HEX64.test(ownerOf(serverId))) return { required: false, admitted: true };
+    const { state } = await this._screen(serverId);
+    return { required: !!state.rules.screening, admitted: state.admitted.has(this.auth.pubkey) };
+  }
+
+  async admit(serverId, joiner, admitted = true) {
+    if (!this.policy.decide(serverId, this.auth.pubkey, 'admit').allow) throw new Error('you do not have permission to let people in here');
+    await this._admitting(serverId, joiner, { admitted });
+  }
+
+  // The invite's maker signs the ticket while online; the joiner's own use record only asks for it.
+  async redeem(serverId, param, joiner) {
+    const ref = parseInvite(param);
+    if (!ref || ref.author !== this.auth.pubkey) return { ok: false, reason: 'not-mine' };
+    const { policy, staff, state } = await this._screen(serverId);
+    if (!state.rules.screening) return { ok: false, reason: 'not-screened' };
+    if (state.admitted.has(joiner)) return { ok: true, reason: 'already' };
+    const about = await this._fetch(this._about(serverId, [param], staff));
+    const uses = dtag('invite-use', serverId, param);
+    const verdict = judgeInvite({ state, server: serverId, param, events: [...policy, ...about].filter((e) => dOf(e) !== uses), joiner });
+    if (!verdict.ok) return verdict;
+    const mine = [...state.admitted.values()].filter((a) => a.by === this.auth.pubkey && a.code === ref.code).length;
+    if (verdict.maxUses && mine >= verdict.maxUses) return { ok: false, reason: 'used-up' };
+    await this._admitting(serverId, joiner, { invite: ref.code, expires: verdict.expires, maxUses: verdict.maxUses });
+    return { ok: true, reason: 'ok' };
   }
 
   async create(serverId, { expiresInS = 0, maxUses = 0 } = {}) {
@@ -117,7 +159,13 @@ export class Invites {
     return param;
   }
 
-  async revoke(serverId, param) { await this._publish(serverId, 'invite-revoke', param, { revoked: true }); }
+  // The revoker lists who the invite had already let in, so no ticket dated back past the revocation can count.
+  async revoke(serverId, param) {
+    const ref = parseInvite(param);
+    const { state } = await this._screen(serverId);
+    const keep = [...state.admitted].filter(([, a]) => a.by === ref.author && a.code === ref.code).map(([pubkey]) => pubkey).slice(0, KEEP_MAX);
+    await this._publish(serverId, 'invite-revoke', param, { revoked: true, keep }, [['s', serverId], ['t', admissionTag(serverId)]]);
+  }
 
   async use(serverId, param) { await this._publish(serverId, 'invite-use', param, {}); }
 }

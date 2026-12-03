@@ -1,7 +1,7 @@
 import { dtag, replaceableTs } from './dtag.js';
 import { createPolicyStore } from './policy/store.js';
 import { bitsOf, positionOf } from './policy/resolve.js';
-import { deniedSince, lineOf } from './policy/decide.js';
+import { deniedSince, lineOf, admissionTag } from './policy/decide.js';
 import { MODERATION } from './policy/bits.js';
 
 const AUDIT_LOG_MAX = 200;
@@ -249,10 +249,11 @@ export class Bans extends EventTarget {
         : ns === 'mute' ? { channelId: channel, ...(item.since ? { since: item.since } : {}) }
         : ns === 'vmod' ? { mute: item.mute, deaf: item.deaf }
         : ns === 'modnick' ? { nick: item.nick }
+        : ns === 'admit' ? { admitted: true }
         : { timestamp: nowSec() };
       signed.push(await this.auth.sign({
         kind: 30078, created_at: replaceableTs(),
-        tags: [['d', ns === 'mute' ? dtag('mute', serverId, channel, pubkey) : dtag(ns, serverId, pubkey)], ['s', serverId], ...(ns === 'mute' ? [['channel', channel]] : [])],
+        tags: [['d', ns === 'mute' ? dtag('mute', serverId, channel, pubkey) : dtag(ns, serverId, pubkey)], ['s', serverId], ...(ns === 'mute' ? [['channel', channel]] : []), ...(ns === 'admit' ? [['t', admissionTag(serverId)]] : [])],
         content: JSON.stringify({ action, pubkey, ...body })
       }));
     }
