@@ -35,11 +35,12 @@ export const deniedSince = ({ state, subject, permission, channel = null }) => {
 const no = (reason, until = null) => ({ allow: false, reason, until });
 const yes = { allow: true, reason: 'ok', until: null };
 
-export const decide = ({ state = null, events, server, now = Date.now(), verify, channel = null, subject, permission, target = null }) => {
+export const decide = ({ state = null, events, server, now = Date.now(), verify, channel = null, subject, permission, target = null, joinedAt = null }) => {
   const s = state || resolve({ events, server, now, verify });
   if (!subject) return no('not-signed-in');
   if (subject !== s.owner) {
     if (s.banned.has(subject)) return no('banned');
+    if (joinedAt !== null && (s.serverKickedAt.get(subject) || 0) >= joinedAt) return no('kicked');
     const until = s.timeouts.get(subject);
     if (until && until > Math.floor(now / 1000) && permission !== 'view') return no('timed-out', until);
     if (channel && s.muted.get(channel)?.has(subject) && MUTED_BITS.includes(permission)) return no('muted');

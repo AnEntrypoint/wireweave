@@ -30,8 +30,8 @@ export class PolicyStore extends EventTarget {
 
   events(serverId) { return [...(this.servers.get(serverId)?.events.values() || [])]; }
 
-  decide(serverId, subject, permission, { channel = null, target = null } = {}) {
-    return decide({ state: this.state(serverId), subject, permission, channel, target });
+  decide(serverId, subject, permission, { channel = null, target = null, joinedAt = null } = {}) {
+    return decide({ state: this.state(serverId), subject, permission, channel, target, joinedAt });
   }
 
   ingest(serverId, event) {
