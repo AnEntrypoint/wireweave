@@ -4,7 +4,9 @@ import { dtag, replaceableTs } from '../dtag.js';
 export const PAGE_SHARE_KIND = 30078;
 const MAX_URL = 1000;
 
-export const normalizePageUrl = (input) => {
+const bareHost = (host) => String(host || '').toLowerCase().replace(/\.$/, '');
+
+export const normalizePageUrl = (input, { ownHost = globalThis.location?.hostname } = {}) => {
   const text = String(input || '').trim();
   if (!text) throw new Error('Enter the page address to share');
   if (text.length > MAX_URL) throw new Error('That address is too long');
@@ -12,6 +14,8 @@ export const normalizePageUrl = (input) => {
   try { url = new URL(/^[a-z][a-z0-9+.-]*:/i.test(text) ? text : 'https://' + text); } catch { throw new Error('That is not a web address'); }
   if (url.protocol !== 'https:') throw new Error('Only https:// pages can be shared');
   if (!url.hostname.includes('.') && url.hostname !== 'localhost') throw new Error('That address needs a domain name');
+  if (url.username || url.password) throw new Error('An address with a user name or password cannot be shared');
+  if (ownHost && bareHost(url.hostname) === bareHost(ownHost)) throw new Error('Pages on the same address as this app cannot be shared, because they could read your key');
   return url.href;
 };
 
@@ -28,11 +32,13 @@ export const createPageShare = ({ relayPool, auth }) => {
     try { data = JSON.parse(event.content); } catch { return; }
     if (!data || typeof data !== 'object') return;
     const key = keyOf(serverId, channelId);
-    const prev = shares.get(key);
+    const authors = shares.get(key) || new Map();
+    const prev = authors.get(event.pubkey);
     if (prev && prev.at > event.created_at) return;
     let url = '';
     try { url = data.url ? normalizePageUrl(data.url) : ''; } catch { url = ''; }
-    shares.set(key, { url, by: event.pubkey, at: event.created_at });
+    authors.set(event.pubkey, { url, by: event.pubkey, at: event.created_at });
+    shares.set(key, authors);
     notify(serverId, channelId);
   };
 
@@ -45,7 +51,12 @@ export const createPageShare = ({ relayPool, auth }) => {
   };
 
   return {
-    current: (serverId, channelId) => shares.get(keyOf(serverId, channelId)) || null,
+    current(serverId, channelId, mayShare) {
+      if (typeof mayShare !== 'function') throw new Error('page share: a rule for who may share is required');
+      let best = null;
+      for (const entry of shares.get(keyOf(serverId, channelId))?.values() || []) if (entry.url && (!best || entry.at > best.at) && mayShare(entry.by)) best = entry;
+      return best;
+    },
     watch(serverId, channelId) {
       const key = keyOf(serverId, channelId);
       if (subs.has(key)) return;
