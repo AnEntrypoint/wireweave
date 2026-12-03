@@ -3,6 +3,9 @@ import { BUILTIN_ROLES, BRIDGE, EVERYONE, OWNER_POSITION, BITS, MODERATION, MAX_
 
 export const POLICY_KIND = 30078;
 const HEX64 = /^[0-9a-f]{64}$/;
+const isKey = (v) => typeof v === 'string' && HEX64.test(v);
+const str = (v) => (typeof v === 'string' ? v : '');
+const num = (v) => (typeof v === 'number' || typeof v === 'string' ? Number(v) : NaN);
 const ROLE_ID = /^[a-z0-9-]{1,32}$/;
 const OBJECT_NS = ['role', 'member', 'override', 'rules'];
 
@@ -50,7 +53,7 @@ const index = (events, server, now, verify) => {
 const legacyRoles = (byNs, owner) => {
   const authors = byNs.get('roles')?.get('');
   const base = authors?.get(owner);
-  const list = (v) => (Array.isArray(v) ? v.filter((p) => HEX64.test(p)) : []);
+  const list = (v) => (Array.isArray(v) ? v.filter(isKey) : []);
   const admins = list(base?.body.admins);
   let latest = base || null;
   if (base) {
@@ -92,9 +95,9 @@ export const bitsOf = (state, pubkey) => {
 const within = (wanted, held, existing = []) => wanted.every((b) => held.has(b) || existing.includes(b));
 
 const roleFrom = (id, body, entry) => {
-  const position = Math.floor(Number(body.position));
+  const position = Math.floor(num(body.position));
   if (!ROLE_ID.test(id) || BUILTIN_ROLES[id] || !(position >= 1 && position <= OWNER_POSITION - 1)) return null;
-  return { id, name: String(body.name || id).slice(0, 40), color: /^#[0-9a-fA-F]{3,8}$/.test(body.color) ? body.color : '', position, allow: cleanBits(body.allow), deleted: body.deleted === true, by: entry.event.pubkey, at: entry.event.created_at };
+  return { id, name: (str(body.name) || id).slice(0, 40), color: /^#[0-9a-fA-F]{3,8}$/.test(str(body.color)) ? body.color : '', position, allow: cleanBits(body.allow), deleted: body.deleted === true, by: entry.event.pubkey, at: entry.event.created_at };
 };
 
 const resolveObjects = (state, byNs, legacy) => {
@@ -134,7 +137,7 @@ const resolveObjects = (state, byNs, legacy) => {
         if (!value || value.position >= rank || (was && was.position >= rank) || !within(value.allow, held, was?.allow)) continue;
       } else if (ns === 'member') {
         if (!HEX64.test(key) || key === state.owner) continue;
-        const wanted = (Array.isArray(entry.body.roles) ? entry.body.roles : []).filter((id) => ROLE_ID.test(id) && id !== EVERYONE).slice(0, MAX_MEMBER_ROLES);
+        const wanted = (Array.isArray(entry.body.roles) ? entry.body.roles : []).filter((id) => typeof id === 'string' && ROLE_ID.test(id) && id !== EVERYONE).slice(0, MAX_MEMBER_ROLES);
         const was = above.members.get(key) || [];
         const rankOf = (ids) => ids.reduce((top, id) => Math.max(top, state.roles.get(id)?.position || 0), 0);
         if (rankOf(was) >= rank || rankOf(wanted) >= rank) continue;
@@ -187,7 +190,7 @@ const resolveModeration = (state, byNs, now) => {
     for (const [author, { event, body }] of authors) {
       if (author !== state.owner && (!bitsOf(state, author).has(bit) || positionOf(state, author) <= positionOf(state, target))) continue;
       state.actions.push({ type: ns, action: typeof body.action === 'string' ? body.action.slice(0, 20) : ns, target, by: author, at: event.created_at, id: event.id });
-      const channel = ns === 'mute' ? String(body.channelId ?? parts.slice(0, -1).join(':')) : '';
+      const channel = ns === 'mute' ? str(body.channelId ?? parts.slice(0, -1).join(':')) : '';
       const slot = (ns === 'unban' ? 'ban' : ns) + '|' + channel + '|' + target;
       const prev = latest.get(slot);
       if (!prev || newer(event, prev.event)) latest.set(slot, { ns, target, channel, event, body });
@@ -195,12 +198,12 @@ const resolveModeration = (state, byNs, now) => {
   }
   for (const { ns, target, channel, event, body } of latest.values()) {
     if (ns === 'ban') state.banned.add(target);
-    else if (ns === 'timeout' && Number(body.expiry) > nowSec) state.timeouts.set(target, Number(body.expiry));
-    else if (ns === 'mute' && body.action !== 'unmute') (state.muted.get(channel) || state.muted.set(channel, new Map()).get(channel)).set(target, body.since > 0 && body.since < event.created_at ? body.since : event.created_at);
+    else if (ns === 'timeout' && num(body.expiry) > nowSec) state.timeouts.set(target, num(body.expiry));
+    else if (ns === 'mute' && body.action !== 'unmute') (state.muted.get(channel) || state.muted.set(channel, new Map()).get(channel)).set(target, num(body.since) > 0 && num(body.since) < event.created_at ? num(body.since) : event.created_at);
     else if (ns === 'kick') state.kickedAt.set(target, event.created_at);
     else if (ns === 'srvkick') state.serverKickedAt.set(target, event.created_at);
     else if (ns === 'vmod') state.voiceMods.set(target, { mute: body.mute === true, deaf: body.deaf === true, moveTo: typeof body.moveTo === 'string' ? body.moveTo.slice(0, 200) : '', moveAt: Number.isFinite(body.moveAt) ? body.moveAt : 0, at: event.created_at });
-    else if (ns === 'modnick') state.nicks.set(target, { nick: String(body.nick || '').slice(0, 32), at: event.created_at });
+    else if (ns === 'modnick') state.nicks.set(target, { nick: str(body.nick).slice(0, 32), at: event.created_at });
   }
   state.actions.sort((a, b) => b.at - a.at || (a.id < b.id ? -1 : 1));
 };
@@ -214,7 +217,7 @@ export const resolve = ({ events, server, now = Date.now(), verify }) => {
   resolveObjects(state, byNs, legacyRoles(byNs, state.owner));
   if (rules) {
     if (Array.isArray(rules.everyone)) state.roles.set(EVERYONE, { ...BUILTIN_ROLES.everyone, allow: cleanBits(rules.everyone).filter((b) => !b.startsWith('bridge-') && b !== 'publish-bridge-state') });
-    state.rules = { relays: (Array.isArray(rules.relays) ? rules.relays.filter((u) => typeof u === 'string' && u.startsWith('wss://')) : []).slice(0, 8), verification: Math.max(0, Math.min(4, Math.floor(Number(rules.verification) || 0))), at: byNs.get('rules').get('').get(state.owner).event.created_at };
+    state.rules = { relays: (Array.isArray(rules.relays) ? rules.relays.filter((u) => typeof u === 'string' && u.startsWith('wss://')) : []).slice(0, 8), verification: Math.max(0, Math.min(4, Math.floor(num(rules.verification) || 0))), at: byNs.get('rules').get('').get(state.owner).event.created_at };
   }
   applyLimits(state);
   resolveModeration(state, byNs, now);
