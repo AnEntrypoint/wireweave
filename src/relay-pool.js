@@ -6,10 +6,12 @@ const DEFAULT_RELAYS = [
   'wss://relay.primal.net',
   'wss://relay.snort.social',
   'wss://relay.nostr.net',
-  'wss://nostr.sathoarder.com'
+  'wss://nostr.sathoarder.com',
+  'wss://purplerelay.com'
 ];
 
 const LEGACY_DEFAULT_LISTS = [
+  ['wss://relay.primal.net', 'wss://relay.snort.social', 'wss://relay.nostr.net', 'wss://nostr.sathoarder.com'],
   ['wss://relay.damus.io', 'wss://relay.primal.net', 'wss://nos.lol', 'wss://relay.snort.social'],
   ['wss://relay.primal.net', 'wss://nos.lol', 'wss://offchain.pub', 'wss://nostr-pub.wellorder.net', 'wss://relay.snort.social', 'wss://relay.damus.io'],
   ['wss://relay.damus.io', 'wss://relay.primal.net', 'wss://nos.lol', 'wss://relay.snort.social', 'wss://relay.nostr.band', 'wss://nostr.wine', 'wss://offchain.pub']
