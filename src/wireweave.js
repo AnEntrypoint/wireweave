@@ -26,6 +26,7 @@ import { createPages } from './pages.js';
 import { createDM } from './dm.js';
 import { createDataSession } from './data.js';
 import { createReactions } from './reactions.js';
+import { createInvites } from './invites.js';
 import { createMutes } from './mutes.js';
 import { createUnread } from './unread.js';
 import { createForum } from './forum.js';
@@ -71,6 +72,7 @@ export const createWireweave = ({
   mutes.load();
   const unread = createUnread({ relayPool: pool, auth, storage });
   const forum = createForum({ relayPool: pool, auth });
+  const invites = createInvites({ relayPool: pool, auth, policy });
   const events = createEvents({ relayPool: pool, auth });
   const polls = createPolls({ relayPool: pool, auth });
   const pins = createPins({ relayPool: pool, auth });
@@ -197,7 +199,7 @@ export const createWireweave = ({
   };
 
   const api = {
-    dmFile, voiceSettings, voiceVideo, voiceQuality, mentions, pool, auth, fsm, message, bans, roles, policy, settings, pages, media, channels, servers, chat, reactions, mutes, unread, forum, pins, selfRoles, presence, soundboard, membership, events, polls, account, remote, modules,
+    dmFile, voiceSettings, voiceVideo, voiceQuality, mentions, pool, auth, fsm, message, bans, roles, policy, invites, settings, pages, media, channels, servers, chat, reactions, mutes, unread, forum, pins, selfRoles, presence, soundboard, membership, events, polls, account, remote, modules,
     get voice() { return voice; },
     ensureVoice,
     get dm() { return dm; },
