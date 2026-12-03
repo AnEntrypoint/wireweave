@@ -50,12 +50,18 @@ const DEFAULT_MAX_REQS = 40;
 const MIN_MAX_REQS = 4;
 const RATE_LIMIT_BASE_MS = 30000;
 const RATE_LIMIT_MAX_MS = 300000;
+const NOTICE_PAUSE_MS = 2000;
+const NOTICE_PAUSE_MAX_MS = 60000;
+const RESUME_GAP_MS = 250;
+const CAP_PROBE_MS = 60000;
+const CAP_PROBE_MAX_MS = 900000;
 const PUBLISH_TIMEOUT_MS = 12000;
 const PUBLISH_TRACK_MAX = 300;
 const AUTH_RETRY_MS = 2000;
 const AUTH_RETRY_MAX = 8;
 const ACCEPTED_REASONS = /^(duplicate|exists)/i;
 const SUB_LIMIT_REASON = /subscription limit|too many (concurrent )?(subscriptions|reqs)/i;
+const RATE_NOTICE = /rate.?limit|too many (messages|requests|events)|slow down|too fast/i;
 const AUTH_REASONS = /^auth-required|^restricted:.*auth/i;
 const SUB_TIERS = [/^(chat-|dm-|forum-|policy-|channels-|voice-presence-|voice-signals-|joined-server-|my-servers|[a-z]+-collect-)/, /^(unread-|discover-|presence-|profiles-live|events-server-|soundboard-|selfroles-|mutes-|nicks-|pages-|voice-rooms-|edges-voice-rooms-)/, /^profile/];
 const subPriority = (subId) => (SUB_TIERS[0].test(subId) ? 0 : SUB_TIERS[2].test(subId) && !SUB_TIERS[1].test(subId) ? 3 : SUB_TIERS[1].test(subId) ? 2 : 1);
@@ -175,8 +181,10 @@ class PublishBudget {
 }
 
 export class RelayPool extends EventTarget {
-  constructor({ relays = DEFAULT_RELAYS, verifyEvent = null, WebSocketImpl = null, storage = null, fallbackRelays = FALLBACK_RELAYS, autoRotate = true, publishBudget = {}, outboxStorage = null } = {}) {
+  constructor({ relays = DEFAULT_RELAYS, verifyEvent = null, WebSocketImpl = null, storage = null, fallbackRelays = FALLBACK_RELAYS, autoRotate = true, publishBudget = {}, outboxStorage = null, noticePauseMs = NOTICE_PAUSE_MS, capProbeMs = CAP_PROBE_MS } = {}) {
     super();
+    this.noticePauseMs = noticePauseMs;
+    this.capProbeMs = capProbeMs;
     this.outbox = outboxStorage ? createOutbox({ storage: outboxStorage, onChange: (c) => this._emit('outbox', c) }) : null;
     this._outboxTimer = null;
     this.urls = [...relays];
@@ -297,7 +305,7 @@ export class RelayPool extends EventTarget {
 
     const old = this.relays.get(outUrl);
     if (old) {
-      if (old._connectTimer) clearTimeout(old._connectTimer);
+      this._stopTimers(old);
       if (old.ws) { old.ws.onclose = null; old.ws.onerror = null; old.ws.onopen = null; old.ws.onmessage = null; try { old.ws.close(); } catch {} }
       this.relays.delete(outUrl);
     }
@@ -321,7 +329,7 @@ export class RelayPool extends EventTarget {
     for (const [, rec] of this._acks) { clearTimeout(rec.timer); rec.resolve(false); }
     this._acks.clear();
     for (const [, r] of this.relays) {
-      if (r._connectTimer) clearTimeout(r._connectTimer);
+      this._stopTimers(r);
       if (r.ws) {
         r.ws.onclose = null; r.ws.onerror = null; r.ws.onopen = null; r.ws.onmessage = null;
         if (typeof r.ws.removeAllListeners === 'function') r.ws.removeAllListeners();
@@ -335,12 +343,19 @@ export class RelayPool extends EventTarget {
     debug.deregister(this._debugKey);
   }
 
+  _stopTimers(relay) {
+    clearTimeout(relay._connectTimer);
+    clearTimeout(relay._resumeTimer);
+    clearTimeout(relay._probeTimer);
+    relay._resumeTimer = null;
+  }
+
   _open(url) {
     if (this._closed) return;
     this._reconnectTimers.delete(url);
     const existing = this.relays.get(url);
     if (existing?.ws && (existing.ws.readyState === 0 || existing.ws.readyState === 1)) return;
-    const relay = existing || { ws: null, status: 'connecting', subIds: new Set(), latencyMs: null, failCount: 0, reconnectDelay: 1000, _reqSentAt: null, _openedAt: null, _eoseReqSentAt: new Map(), maxReqs: DEFAULT_MAX_REQS, queue: [], blocked: new Map(), deferred: new Set(), authRequired: new Set(), authEvents: new Set(), rateLimitedUntil: 0, rateLimitLevel: 0, challenge: null, authed: false, authPending: false };
+    const relay = existing || { ws: null, status: 'connecting', subIds: new Set(), latencyMs: null, failCount: 0, reconnectDelay: 1000, _reqSentAt: null, _openedAt: null, _eoseReqSentAt: new Map(), maxReqs: DEFAULT_MAX_REQS, queue: [], blocked: new Map(), deferred: new Set(), authRequired: new Set(), authEvents: new Set(), rateLimitedUntil: 0, rateLimitLevel: 0, noticeLevel: 0, noticeAt: 0, probeWait: 0, raisedAt: 0, challenge: null, authed: false, authPending: false };
     if (!relay._eoseReqSentAt) relay._eoseReqSentAt = new Map();
     relay.status = 'connecting';
     relay.latencyMs = null;
@@ -435,7 +450,7 @@ export class RelayPool extends EventTarget {
         this._getHealth(url).recordEoseLatency(Date.now() - sentAt);
         this._scheduleSaveHealth();
       }
-      if (relay) { relay.rateLimitLevel = 0; relay.subIds.has(subId); }
+      if (relay) { relay.rateLimitLevel = 0; if (relay.subIds.has(subId)) relay.deferred.delete(subId); }
       this.subs.get(subId)?.onEose?.(url);
       this._emit('eose', { subId });
     } else if (type === 'NOTICE') {
@@ -480,15 +495,21 @@ export class RelayPool extends EventTarget {
     }
   }
 
-  _scheduleResume(url, relay) {
+  _scheduleResume(url, relay, gap = 0) {
     if (relay._resumeTimer) return;
     relay._resumeTimer = setTimeout(() => {
       relay._resumeTimer = null;
       if (this._closed) return;
-      const deferred = [...relay.deferred];
-      relay.deferred.clear();
-      for (const subId of deferred) this._sendReq(url, relay, subId);
-    }, Math.max(500, relay.rateLimitedUntil - Date.now()));
+      if (Date.now() < relay.rateLimitedUntil) { this._scheduleResume(url, relay); return; }
+      const [next] = [...relay.deferred].sort((a, b) => subPriority(a) - subPriority(b));
+      if (next !== undefined) {
+        relay.deferred.delete(next);
+        relay.subIds.delete(next);
+        this._sendReq(url, relay, next);
+      }
+      if (relay.deferred.size) this._scheduleResume(url, relay, RESUME_GAP_MS);
+      else this._drainQueue(url, relay);
+    }, Math.max(gap, relay.rateLimitedUntil - Date.now()));
   }
 
   _evictLowerPriority(relay, incoming) {
@@ -506,6 +527,7 @@ export class RelayPool extends EventTarget {
   _parkSub(relay, subId) {
     if (relay.ws?.readyState === 1) relay.ws.send(JSON.stringify(['CLOSE', subId]));
     relay.subIds.delete(subId);
+    relay.deferred.delete(subId);
     relay._eoseReqSentAt?.delete(subId);
     if (!relay.queue.includes(subId)) relay.queue.push(subId);
     relay.queue.sort((a, b) => subPriority(a) - subPriority(b));
@@ -513,15 +535,51 @@ export class RelayPool extends EventTarget {
 
   _onNotice(url, message) {
     const relay = this.relays.get(url);
-    if (!relay || !/too many/i.test(message)) return;
+    if (!relay) return;
+    if (!SUB_LIMIT_REASON.test(message)) {
+      if (RATE_NOTICE.test(message)) this._onRateNotice(url, relay);
+      return;
+    }
     let dropped = null;
     for (const [subId, sentAt] of relay._eoseReqSentAt || []) {
       if (!relay.subIds.has(subId)) continue;
-      if (!dropped || subPriority(subId) > subPriority(dropped) || (subPriority(subId) === subPriority(dropped) && sentAt > relay._eoseReqSentAt.get(dropped))) dropped = subId;
+      if (!dropped || subPriority(subId) > subPriority(dropped) || (subPriority(subId) === subPriority(dropped) && sentAt >= relay._eoseReqSentAt.get(dropped))) dropped = subId;
     }
     if (!dropped) return;
     this._parkSub(relay, dropped);
+    this._capped(url, relay);
+  }
+
+  // A notice does not say which message was refused, so every request still unanswered is asked again after the pause.
+  _onRateNotice(url, relay) {
+    const now = Date.now();
+    if (now < relay.rateLimitedUntil) return;
+    relay.noticeLevel = now - relay.noticeAt > NOTICE_PAUSE_MAX_MS ? 1 : relay.noticeLevel + 1;
+    relay.noticeAt = now;
+    relay.rateLimitedUntil = now + Math.min(this.noticePauseMs * 2 ** (relay.noticeLevel - 1), NOTICE_PAUSE_MAX_MS);
+    for (const subId of relay._eoseReqSentAt?.keys() || []) if (relay.subIds.has(subId)) relay.deferred.add(subId);
+    this._scheduleResume(url, relay);
+  }
+
+  _capped(url, relay) {
     relay.maxReqs = Math.max(MIN_MAX_REQS, relay.subIds.size);
+    const early = Date.now() - relay.raisedAt < this.capProbeMs;
+    relay.probeWait = early && relay.probeWait ? Math.min(relay.probeWait * 2, CAP_PROBE_MAX_MS) : relay.probeWait || this.capProbeMs;
+    clearTimeout(relay._probeTimer);
+    this._scheduleProbe(url, relay);
+  }
+
+  _scheduleProbe(url, relay) {
+    relay._probeTimer = setTimeout(() => {
+      if (this._closed || relay.maxReqs >= DEFAULT_MAX_REQS) return;
+      if (relay.queue.length) {
+        relay.maxReqs += 1;
+        relay.raisedAt = Date.now();
+        this._drainQueue(url, relay);
+      }
+      this._scheduleProbe(url, relay);
+    }, relay.probeWait);
+    relay._probeTimer.unref?.();
   }
 
   _onClosed(url, subId, reason) {
@@ -533,8 +591,8 @@ export class RelayPool extends EventTarget {
     if (code === 'auth-required') {
       relay.authRequired.add(subId);
       this._maybeAuth(url);
-    } else if (code === 'rate-limited' && SUB_LIMIT_REASON.test(reason)) {
-      relay.maxReqs = Math.max(MIN_MAX_REQS, relay.subIds.size);
+    } else if (SUB_LIMIT_REASON.test(reason)) {
+      this._capped(url, relay);
       this._sendReq(url, relay, subId);
     } else if (code === 'rate-limited') {
       relay.rateLimitLevel += 1;
@@ -884,7 +942,7 @@ export class RelayPool extends EventTarget {
     if (t) { clearTimeout(t); this._reconnectTimers.delete(url); }
     const r = this.relays.get(url);
     if (r) {
-      if (r._connectTimer) clearTimeout(r._connectTimer);
+      this._stopTimers(r);
       if (r.ws) {
         r.ws.onclose = null; r.ws.onerror = null; r.ws.onopen = null; r.ws.onmessage = null;
         if (typeof r.ws.on === 'function') r.ws.on('error', () => {});
