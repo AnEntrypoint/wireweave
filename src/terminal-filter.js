@@ -10,6 +10,7 @@ const DROPPED_ESCAPES = new Set(['Z'])
 const MAX_PARAMETER = 65535
 const MAX_REPEAT = 500
 const REPEATED = new Set(['b', 'I', 'L', 'M', 'S', 'T', 'Z'])
+const NOT_PLAIN = /[\x05\x1b\x80-\x9f]/g
 
 function isQuery(body, final) {
   const prefix = /^[<=>?]/.test(body) ? body[0] : ''
@@ -114,7 +115,18 @@ export function createTerminalFilter() {
   return function filter(data) {
     const text = typeof data === 'string' ? data : decoder.decode(data, { stream: true })
     out = ''
-    for (const char of text) feed(char)
+    for (let at = 0; at < text.length;) {
+      if (state === 'ground') {
+        NOT_PLAIN.lastIndex = at
+        const stop = NOT_PLAIN.exec(text)?.index ?? text.length
+        out += text.slice(at, stop)
+        at = stop
+        if (at === text.length) break
+      }
+      const char = String.fromCodePoint(text.codePointAt(at))
+      feed(char)
+      at += char.length
+    }
     return encoder.encode(out)
   }
 }
