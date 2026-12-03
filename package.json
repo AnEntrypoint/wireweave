@@ -16,6 +16,7 @@
     "./vad": "./src/vad/index.js",
     "./voice-thread": "./src/modules/voice-thread.js",
     "./data": "./src/data.js",
+    "./capabilities": "./src/capabilities/index.js",
     "./frame": "./src/frame.js",
     "./chat": "./src/chat.js",
     "./channels": "./src/channels.js",
