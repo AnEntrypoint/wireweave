@@ -92,8 +92,10 @@ export const createWireweave = ({
     isAdmin: (sid) => roles.isAdmin(sid),
     isRoleOf: (sid, pk) => roles.getRole(sid, pk),
     mayRemove: (sid, pk, msg) => {
-      const channel = channels.bridgedChannelOf(sid, msg.channelRefs);
-      return !!channel && policy.decide(sid, pk, 'bridge-delete', { channel }).allow;
+      const bridged = channels.bridgedChannelOf(sid, msg.channelRefs);
+      if (bridged && policy.decide(sid, pk, 'bridge-delete', { channel: bridged }).allow) return true;
+      const channel = channels.channelOf(sid, msg.channelRefs);
+      return !!channel && policy.decide(sid, pk, 'manage-messages', { channel, target: msg.userId }).allow;
     },
     bans, mutes,
     getEventHash: nostrTools.getEventHash,

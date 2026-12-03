@@ -33,7 +33,7 @@ function resolvedUpTo(events, serverId, mayResolve) {
   const head = RESOLUTION_TAG + ':' + serverId + ':';
   for (const event of events) {
     const d = tagged(event, 'd')?.[1] || '';
-    if (event.kind !== RESOLUTION_KIND || !d.startsWith(head) || !mayResolve(event.pubkey)) continue;
+    if (event.kind !== RESOLUTION_KIND || !d.startsWith(head) || !mayResolve(event.pubkey, d.slice(head.length))) continue;
     let upTo = 0;
     try { upTo = Number(JSON.parse(event.content).upTo) || 0; } catch { continue; }
     const target = d.slice(head.length);

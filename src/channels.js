@@ -28,7 +28,7 @@ export class Channels extends EventTarget {
     this.pool = relayPool; this.auth = auth; this.roles = roles; this.bans = bans; this.policy = policy;
     this._bridgeLists = new Map();
     this._bridgeAsked = '';
-    this._bridgedKey = ''; this._bridgedFor = ''; this._bridgedHex = new Map();
+    this._channelKey = ''; this._bridgedFor = ''; this._bridgedHex = new Map(); this._bridgedIds = new Set();
     policy?.addEventListener('updated', (e) => { if (e.detail.serverId === this.serverId) { this._watchBridge(); this.refresh(); } });
     this._threadStores = new Map();
     this._threadTimer = null;
@@ -63,19 +63,27 @@ export class Channels extends EventTarget {
       .map(([, entry]) => entry.list);
   }
 
-  bridgedChannelOf(serverId, refs) {
+  channelOf(serverId, refs) {
     if (serverId !== this._bridgedFor || !refs?.length || !refs.every((ref) => this._bridgedHex.has(ref))) return null;
     return this._bridgedHex.get(refs[0]);
   }
 
-  async _noteBridged(serverId, ids) {
-    const key = serverId + ' ' + ids.join(' ');
-    if (key === this._bridgedKey) return;
-    this._bridgedKey = key;
+  bridgedChannelOf(serverId, refs) {
+    const found = this.channelOf(serverId, refs);
+    return found && refs.every((ref) => this._bridgedIds.has(this._bridgedHex.get(ref))) ? found : null;
+  }
+
+  async _noteChannels(serverId, channels) {
+    const ids = channels.map((c) => c.id);
+    const bridged = new Set(channels.filter((c) => c.bridged).map((c) => c.id));
+    const key = serverId + ' ' + ids.join(' ') + ' ' + [...bridged].join(' ');
+    if (key === this._channelKey) return;
+    this._channelKey = key;
     const pairs = await Promise.all(ids.map(async (id) => [await hexChannelId(id, serverId), id]));
-    if (key !== this._bridgedKey) return;
+    if (key !== this._channelKey) return;
     this._bridgedFor = serverId;
     this._bridgedHex = new Map(pairs);
+    this._bridgedIds = bridged;
     this._emit('bridged', { serverId });
   }
 
@@ -91,7 +99,6 @@ export class Channels extends EventTarget {
 
   _compose(base) {
     const merged = mergeBridgeChannels({ channels: base, categories: this._ownCategories() }, this._bridged());
-    if (this.serverId) this._noteBridged(this.serverId, merged.channels.filter((c) => c.bridged).map((c) => c.id));
     this.categories = merged.categories;
     const composed = composeThreads(merged.channels, this._threads(), {
       isStaff: (pk) => this._isStaff(pk),
@@ -99,6 +106,7 @@ export class Channels extends EventTarget {
       isRefused: (pk, parentId, atSec) => !!this.bans?.channelRefuses(this.serverId, parentId, pk, 'thread', atSec)
     });
     this.policy?.setParents(this.serverId, new Map(composed.filter((c) => c.parentChannelId).map((c) => [c.id, c.parentChannelId])));
+    if (this.serverId) this._noteChannels(this.serverId, composed);
     return this._listable(composed);
   }
 

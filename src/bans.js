@@ -132,8 +132,10 @@ export class Bans extends EventTarget {
   }
 
   async timeout(serverId, pubkey, minutes) {
-    this._assertStaff(serverId);
-    this._assertCanTarget(serverId, pubkey);
+    if (!this.policy?.decide(serverId, this.auth.pubkey, 'timeout', { target: pubkey }).allow) {
+      this._assertStaff(serverId);
+      this._assertCanTarget(serverId, pubkey);
+    }
     const expiry = Math.floor(Date.now() / 1000) + (minutes * 60);
     const dTag = dtag('timeout', serverId, pubkey);
     const signed = await this.auth.sign({
