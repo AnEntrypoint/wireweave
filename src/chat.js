@@ -73,8 +73,10 @@ export class Chat extends EventTarget {
     this.rateLimitWindowMs = 10000;
   }
 
-  _isBlocked(serverId, pubkey) {
+  _isBlocked(serverId, pubkey, channelId = null, atSec = Math.floor(Date.now() / 1000)) {
     if (this.bans && (this.bans.isBanned(serverId, pubkey) || this.bans.isTimedOut(serverId, pubkey))) return true;
+    const mutedAt = this.bans && channelId ? this.bans.mutedSince(serverId, channelId, pubkey) : null;
+    if (mutedAt !== null && atSec >= mutedAt) return true;
     if (this.mutes && this.mutes.isMuted(pubkey)) return true;
     return false;
   }
@@ -124,8 +126,9 @@ export class Chat extends EventTarget {
       this._emit('send-blocked', { reason: 'no-channel' });
       return;
     }
-    if (this.bans && (this.bans.isBanned(serverId, this.auth.pubkey) || this.bans.isTimedOut(serverId, this.auth.pubkey))) {
-      this._emit('send-blocked', { reason: 'banned-or-timed-out' });
+    const refusal = this.bans?.sendRefusal(serverId, channelId, this.auth.pubkey);
+    if (refusal) {
+      this._emit('send-blocked', { reason: refusal });
       return;
     }
 
@@ -184,7 +187,7 @@ export class Chat extends EventTarget {
   async sendTo(serverId, channelId, content) {
     if (!this.auth.isLoggedIn() || !serverId || !channelId) return;
     if (this.isServerDeleted(serverId)) { this._emit('send-blocked', { reason: 'server-deleted' }); return; }
-    if (this.bans && (this.bans.isBanned(serverId, this.auth.pubkey) || this.bans.isTimedOut(serverId, this.auth.pubkey))) return;
+    if (this.bans?.sendRefusal(serverId, channelId, this.auth.pubkey)) return;
     const trimmed = String(content || '').trim();
     if (!trimmed) return;
     const chanHex = await hexChannelId(channelId, serverId);
@@ -229,7 +232,7 @@ export class Chat extends EventTarget {
     this.pool.subscribe('chat-' + scope,
       [{ kinds: [42], '#e': [chanHex], limit: 50 }],
       (ev) => {
-        if (!((ev.tags || []).some(t => t[0] === 'e' && t[1] === chanHex) && !this._isBlocked(serverId, ev.pubkey) && !this.deletedIds.has(ev.id))) return;
+        if (!((ev.tags || []).some(t => t[0] === 'e' && t[1] === chanHex) && !this._isBlocked(serverId, ev.pubkey, channelId, ev.created_at) && !this.deletedIds.has(ev.id))) return;
         const msg = this._eventToMsg(ev);
         if (this.deletions.covers(msg, serverId)) return;
         if (this.activeScope !== scope) return;
@@ -260,7 +263,7 @@ export class Chat extends EventTarget {
     this.pool.subscribe('chat-typing-' + scope,
       [{ kinds: [TYPING_KIND], '#e': [chanHex], since: Math.floor(Date.now() / 1000) - 5 }],
       (ev) => {
-        if (this.activeScope !== scope || ev.pubkey === this.auth.pubkey || this._isBlocked(serverId, ev.pubkey)) return;
+        if (this.activeScope !== scope || ev.pubkey === this.auth.pubkey || this._isBlocked(serverId, ev.pubkey, channelId)) return;
         if (!(ev.tags || []).some((t) => t[0] === 'e' && t[1] === chanHex)) return;
         this.typers.set(ev.pubkey, Date.now() + TYPING_TTL_MS);
         this._emitTyping();
@@ -337,7 +340,7 @@ export class Chat extends EventTarget {
       };
       this.pool.subscribe(subId, [{ kinds: [42], '#e': [chanHex], until: oldest, limit: HISTORY_PAGE }],
         (ev) => {
-          if (known.has(ev.id) || !(ev.tags || []).some((t) => t[0] === 'e' && t[1] === chanHex) || this._isBlocked(serverId, ev.pubkey)) return;
+          if (known.has(ev.id) || !(ev.tags || []).some((t) => t[0] === 'e' && t[1] === chanHex) || this._isBlocked(serverId, ev.pubkey, this.activeChannelId, ev.created_at)) return;
           known.add(ev.id);
           older.push(this._eventToMsg(ev));
         },

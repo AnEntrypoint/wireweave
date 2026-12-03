@@ -13,6 +13,7 @@ import { createServers } from './servers.js';
 import { createMessageBus } from './message.js';
 import { createBans } from './bans.js';
 import { createRoles } from './roles.js';
+import { createPolicyStore } from './policy/store.js';
 import { createPins } from './pins.js';
 import { createSelfRoles } from './selfroles.js';
 import { createPresence } from './presence.js';
@@ -56,8 +57,9 @@ export const createWireweave = ({
   const auth = createAuth({ nostrTools, storage, extension, nip49 });
   pool.setAuthSigner((template) => auth.sign(template));
   const message = createMessageBus();
-  const roles = createRoles({ relayPool: pool, auth });
-  const bans = createBans({ relayPool: pool, auth, roles });
+  const policy = createPolicyStore({ relayPool: pool, auth });
+  const roles = createRoles({ relayPool: pool, auth, policy });
+  const bans = createBans({ relayPool: pool, auth, roles, policy });
   const settings = createSettings({ relayPool: pool, auth, roles });
   const pages = createPages({ relayPool: pool, auth, roles });
   const media = createMedia({ relayPool: pool, auth });
@@ -186,7 +188,7 @@ export const createWireweave = ({
   };
 
   const api = {
-    dmFile, voiceSettings, voiceVideo, voiceQuality, mentions, pool, auth, fsm, message, bans, roles, settings, pages, media, channels, servers, chat, reactions, mutes, unread, forum, pins, selfRoles, presence, soundboard, membership, events, polls, account, remote, modules,
+    dmFile, voiceSettings, voiceVideo, voiceQuality, mentions, pool, auth, fsm, message, bans, roles, policy, settings, pages, media, channels, servers, chat, reactions, mutes, unread, forum, pins, selfRoles, presence, soundboard, membership, events, polls, account, remote, modules,
     get voice() { return voice; },
     ensureVoice,
     get dm() { return dm; },

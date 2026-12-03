@@ -18,7 +18,9 @@ const objectKey = (server, event) => {
   if (!parsed) return null;
   const { ns } = parsed;
   if (ns === 'roles') return d === dtag('roles', server) ? { ns, key: '' } : null;
-  if (tagOf(event, 's') !== server) return null;
+  const scope = tagOf(event, 's');
+  const untagged = scope === undefined && ns in MODERATION && ns !== 'kick' && event.pubkey === ownerOf(server);
+  if (scope !== server && !untagged) return null;
   if (ns === 'rules') return d === dtag('rules', server) ? { ns, key: '' } : null;
   if (ns === 'kick') return HEX64.test(parsed.parts.join(':')) ? { ns, key: parsed.parts[0] } : null;
   if (!OBJECT_NS.includes(ns) && !(ns in MODERATION)) return null;
@@ -184,7 +186,7 @@ const resolveModeration = (state, byNs, now) => {
     if (!HEX64.test(target) || target === state.owner) continue;
     for (const [author, { event, body }] of authors) {
       if (author !== state.owner && (!bitsOf(state, author).has(bit) || positionOf(state, author) <= positionOf(state, target))) continue;
-      state.actions.push({ type: ns, target, by: author, at: event.created_at, id: event.id });
+      state.actions.push({ type: ns, action: typeof body.action === 'string' ? body.action.slice(0, 20) : ns, target, by: author, at: event.created_at, id: event.id });
       const channel = ns === 'mute' ? String(body.channelId ?? parts.slice(0, -1).join(':')) : '';
       const slot = (ns === 'unban' ? 'ban' : ns) + '|' + channel + '|' + target;
       const prev = latest.get(slot);
@@ -194,11 +196,11 @@ const resolveModeration = (state, byNs, now) => {
   for (const { ns, target, channel, event, body } of latest.values()) {
     if (ns === 'ban') state.banned.add(target);
     else if (ns === 'timeout' && Number(body.expiry) > nowSec) state.timeouts.set(target, Number(body.expiry));
-    else if (ns === 'mute' && body.action !== 'unmute') (state.muted.get(channel) || state.muted.set(channel, new Set()).get(channel)).add(target);
+    else if (ns === 'mute' && body.action !== 'unmute') (state.muted.get(channel) || state.muted.set(channel, new Map()).get(channel)).set(target, event.created_at);
     else if (ns === 'kick') state.kickedAt.set(target, event.created_at);
     else if (ns === 'srvkick') state.serverKickedAt.set(target, event.created_at);
-    else if (ns === 'vmod') state.voiceMods.set(target, { mute: body.mute === true, deaf: body.deaf === true, moveTo: typeof body.moveTo === 'string' ? body.moveTo.slice(0, 200) : '', at: event.created_at });
-    else if (ns === 'modnick') state.nicks.set(target, String(body.nick || '').slice(0, 32));
+    else if (ns === 'vmod') state.voiceMods.set(target, { mute: body.mute === true, deaf: body.deaf === true, moveTo: typeof body.moveTo === 'string' ? body.moveTo.slice(0, 200) : '', moveAt: Number.isFinite(body.moveAt) ? body.moveAt : 0, at: event.created_at });
+    else if (ns === 'modnick') state.nicks.set(target, { nick: String(body.nick || '').slice(0, 32), at: event.created_at });
   }
   state.actions.sort((a, b) => b.at - a.at || (a.id < b.id ? -1 : 1));
 };

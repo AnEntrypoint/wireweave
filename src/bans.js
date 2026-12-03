@@ -1,48 +1,76 @@
-import { dtag, parseDtag, replaceableTs } from './dtag.js';
+import { dtag, replaceableTs } from './dtag.js';
+import { createPolicyStore } from './policy/store.js';
+import { bitsOf, positionOf } from './policy/resolve.js';
+import { MODERATION } from './policy/bits.js';
 
 const AUDIT_LOG_MAX = 200;
 const KICK_HOLD_S = 10;
-const PENDING_MAX = 300;
 const NICK_MAX = 32;
-const MODERATOR_ACTIONS = ['timeout', 'kick', 'vmod', 'modnick', 'mute'];
 const nowSec = () => Math.floor(Date.now() / 1000);
+const EMPTY = JSON.stringify({ banned: [], timeouts: {}, kickedAt: {}, serverKicks: {}, voiceMods: {}, modNicks: {}, muted: {} });
 
 export class Bans extends EventTarget {
-  constructor({ relayPool, auth = null, roles = null }) {
+  constructor({ relayPool, auth = null, roles = null, policy = null }) {
     super();
     if (!relayPool) throw new Error('Bans: relayPool required');
     this.pool = relayPool; this.auth = auth; this.roles = roles;
+    this.policy = policy || roles?.policy || createPolicyStore({ relayPool, auth });
     this.store = new Map();
-    this.subs = new Map();
 
     this.auditLog = [];
-    this._pending = new Map();
-    this.roles?.addEventListener?.('updated', (e) => this._replay(e.detail?.serverId));
+    this._audited = new Set();
+    this._seen = new Map();
+    this.policy.addEventListener('updated', (e) => this._derive(e.detail.serverId));
   }
 
-  _replay(serverId) {
-    const held = this._pending.get(serverId);
-    if (!held) return;
-    this._pending.delete(serverId);
-    for (const event of [...held.values()].sort((a, b) => a.created_at - b.created_at)) this._apply(serverId, event);
+  _derive(serverId) {
+    const s = this.policy.state(serverId);
+    const data = {
+      banned: [...s.banned].sort(),
+      timeouts: Object.fromEntries([...s.timeouts].sort().map(([pk, expiry]) => [pk, { expiry }])),
+      kickedAt: Object.fromEntries([...s.kickedAt].sort()),
+      serverKicks: Object.fromEntries([...s.serverKickedAt].sort()),
+      voiceMods: Object.fromEntries([...s.voiceMods].sort()),
+      modNicks: Object.fromEntries([...s.nicks].sort()),
+      muted: Object.fromEntries([...s.muted].sort().map(([channel, who]) => [channel, [...who.keys()].sort()]))
+    };
+    for (const act of [...s.actions].reverse()) {
+      if (this._audited.has(act.id)) continue;
+      this._audited.add(act.id);
+      this._recordAudit({ serverId, ns: act.type, pubkey: act.target, actor: act.by, action: act.action, at: act.at, eventId: act.id });
+    }
+    const print = JSON.stringify(data);
+    if (print === (this._seen.get(serverId) || EMPTY)) return;
+    this._seen.set(serverId, print);
+    this.store.set(serverId, data);
+    this.dispatchEvent(new CustomEvent('updated', { detail: { serverId, data } }));
   }
 
-  kickedFromServerAt(serverId, pubkey) { return this.store.get(serverId)?.serverKicks?.[pubkey] || 0; }
-  moderatorNick(serverId, pubkey) { return this.store.get(serverId)?.modNicks?.[pubkey] || null; }
+  _state(serverId) { return serverId ? this.policy.state(serverId) : null; }
 
-  isBanned(serverId, pubkey) { return !!(this.store.get(serverId)?.banned || []).includes(pubkey); }
+  kickedFromServerAt(serverId, pubkey) { return this._state(serverId)?.serverKickedAt.get(pubkey) || 0; }
+  moderatorNick(serverId, pubkey) { return this._state(serverId)?.nicks.get(pubkey) || null; }
+
+  isBanned(serverId, pubkey) { return !!this._state(serverId)?.banned.has(pubkey); }
   isKicked(serverId, pubkey, since = null) {
-    const at = this.store.get(serverId)?.kickedAt?.[pubkey];
+    const at = this.kickedAt(serverId, pubkey);
     if (!at) return false;
     return since == null ? nowSec() - at < KICK_HOLD_S : at >= since;
   }
-  kickedAt(serverId, pubkey) { return this.store.get(serverId)?.kickedAt?.[pubkey] || 0; }
-  voiceMod(serverId, pubkey) { return this.store.get(serverId)?.voiceMods?.[pubkey] || null; }
-  isMuted(serverId, channelId, pubkey) { return !!(this.store.get(serverId)?.muted?.[channelId] || []).includes(pubkey); }
+  kickedAt(serverId, pubkey) { return this._state(serverId)?.kickedAt.get(pubkey) || 0; }
+  voiceMod(serverId, pubkey) { return this._state(serverId)?.voiceMods.get(pubkey) || null; }
+  mutedSince(serverId, channelId, pubkey) { return this._state(serverId)?.muted.get(channelId)?.get(pubkey) ?? null; }
+  isMuted(serverId, channelId, pubkey) { return this.mutedSince(serverId, channelId, pubkey) !== null; }
 
   isTimedOut(serverId, pubkey) {
-    const t = this.store.get(serverId)?.timeouts?.[pubkey];
-    return !!t && t.expiry > Math.floor(Date.now() / 1000);
+    const expiry = this._state(serverId)?.timeouts.get(pubkey);
+    return !!expiry && expiry > nowSec();
+  }
+
+  sendRefusal(serverId, channelId, pubkey) {
+    const verdict = this.policy.decide(serverId, pubkey, 'send', { channel: channelId });
+    if (verdict.allow) return '';
+    return verdict.reason === 'banned' || verdict.reason === 'timed-out' ? 'banned-or-timed-out' : verdict.reason;
   }
 
   _assertCanTarget(serverId, targetPubkey) {
@@ -108,14 +136,9 @@ export class Bans extends EventTarget {
   }
 
   _mayModerate(serverId, author, target, action) {
-    const creator = serverId.split(':')[0].toLowerCase();
-    if (target === creator) return false;
-    if (author === creator) return true;
-    if (!this.roles) return false;
-    const by = this.roles.getRole(serverId, author);
-    const on = this.roles.getRole(serverId, target);
-    if (by === 'admin') return on !== 'admin';
-    return by === 'moderator' && MODERATOR_ACTIONS.includes(action) && on !== 'admin' && on !== 'moderator';
+    const s = this.policy.state(serverId);
+    if (target === s.owner) return false;
+    return author === s.owner || (bitsOf(s, author).has(MODERATION[action]) && positionOf(s, author) > positionOf(s, target));
   }
 
   async kickFromVoice(serverId, pubkey) {
@@ -197,97 +220,18 @@ export class Bans extends EventTarget {
     return serverId ? this.auditLog.filter((e) => e.serverId === serverId) : this.auditLog.slice();
   }
 
+  _emit(type, detail) { this.dispatchEvent(new CustomEvent(type, { detail })); }
+
   _recordAudit(entry) {
     this.auditLog.unshift(entry);
+    this.auditLog.sort((a, b) => b.at - a.at);
     if (this.auditLog.length > AUDIT_LOG_MAX) this.auditLog.length = AUDIT_LOG_MAX;
     this._emit('audit', { entry });
   }
 
-  subscribe(serverId) {
-    if (this.subs.has(serverId)) return;
-    if (!serverId) return;
-    const creator = serverId.split(':')[0].toLowerCase();
-    if (!creator) return;
-    const subId = 'bans-' + serverId;
-    this.subs.set(serverId, subId);
-    this.pool.subscribe(subId,
-      [{ kinds: [30078], '#s': [serverId] }, { kinds: [30078], authors: [creator], limit: 300 }],
-      (event) => this._apply(serverId, event));
-  }
+  subscribe(serverId) { this.policy.subscribe(serverId, 'bans'); }
 
-  _hold(serverId, event) {
-    const held = this._pending.get(serverId) || new Map();
-    held.set(event.id, event);
-    if (held.size > PENDING_MAX) held.delete(held.keys().next().value);
-    this._pending.set(serverId, held);
-  }
-
-  _apply(serverId, event) {
-    try {
-      const dTag = event.tags.find(t => t[0] === 'd');
-      if (!dTag?.[1]) return;
-      const parsed = parseDtag(dTag[1]);
-      if (!parsed || !['ban', 'unban', 'timeout', 'kick', 'mute', 'vmod', 'srvkick', 'modnick'].includes(parsed.ns)) return;
-      const pubkey = parsed.parts[parsed.parts.length - 1];
-      if (!this._mayModerate(serverId, event.pubkey, pubkey, parsed.ns)) { this._hold(serverId, event); return; }
-      const data = this.store.get(serverId) || { banned: [], timeouts: {}, kickedAt: {}, voiceMods: {}, muted: {}, _banTs: {} };
-      data.muted = data.muted || {};
-      data._banTs = data._banTs || {};
-
-      const eventTs = Number.isFinite(event.created_at) ? event.created_at : Math.floor(Date.now() / 1000);
-
-      if (parsed.ns === 'ban' && pubkey) {
-        if ((data._banTs[pubkey] || 0) <= eventTs) {
-          data._banTs[pubkey] = eventTs;
-          if (!data.banned.includes(pubkey)) data.banned.push(pubkey);
-        }
-      } else if (parsed.ns === 'unban' && pubkey) {
-        if ((data._banTs[pubkey] || 0) <= eventTs) {
-          data._banTs[pubkey] = eventTs;
-          data.banned = data.banned.filter((p) => p !== pubkey);
-        }
-      } else if (parsed.ns === 'kick' && pubkey) {
-        data.kickedAt = data.kickedAt || {};
-        data.kickedAt[pubkey] = Math.max(data.kickedAt[pubkey] || 0, eventTs);
-      } else if (parsed.ns === 'timeout' && pubkey) {
-        const body = JSON.parse(event.content);
-        data._timeoutTs = data._timeoutTs || {};
-        if ((data._timeoutTs[pubkey] || 0) > eventTs) return;
-        data._timeoutTs[pubkey] = eventTs;
-        if (body.expiry > Math.floor(Date.now() / 1000)) (data.timeouts = data.timeouts || {})[pubkey] = { expiry: body.expiry };
-        else if (data.timeouts?.[pubkey]) delete data.timeouts[pubkey];
-      } else if (parsed.ns === 'srvkick' && pubkey) {
-        data.serverKicks = data.serverKicks || {};
-        data.serverKicks[pubkey] = Math.max(data.serverKicks[pubkey] || 0, eventTs);
-      } else if (parsed.ns === 'modnick' && pubkey) {
-        const body = JSON.parse(event.content);
-        data.modNicks = data.modNicks || {};
-        if ((data.modNicks[pubkey]?.at || 0) <= eventTs) data.modNicks[pubkey] = { nick: String(body.nick || '').slice(0, NICK_MAX), at: eventTs };
-      } else if (parsed.ns === 'vmod' && pubkey) {
-        const body = JSON.parse(event.content);
-        data.voiceMods = data.voiceMods || {};
-        if ((data.voiceMods[pubkey]?.at || 0) <= eventTs) data.voiceMods[pubkey] = { mute: body.mute === true, deaf: body.deaf === true, moveTo: typeof body.moveTo === 'string' ? body.moveTo.slice(0, 200) : '', moveAt: Number.isFinite(body.moveAt) ? body.moveAt : 0, at: eventTs };
-      } else if (parsed.ns === 'mute' && pubkey) {
-        const body = JSON.parse(event.content);
-
-        const channelId = body.channelId ?? parsed.parts[1];
-        data.muted[channelId] = data.muted[channelId] || [];
-        if (body.action === 'unmute') data.muted[channelId] = data.muted[channelId].filter((p) => p !== pubkey);
-        else if (!data.muted[channelId].includes(pubkey)) data.muted[channelId].push(pubkey);
-      }
-      this.store.set(serverId, data);
-      this.dispatchEvent(new CustomEvent('updated', { detail: { serverId, data } }));
-
-      let body = null;
-      try { body = JSON.parse(event.content); } catch {}
-      this._recordAudit({ serverId, ns: parsed.ns, pubkey, actor: event.pubkey, action: body?.action || parsed.ns, at: eventTs, eventId: event.id });
-    } catch {}
-  }
-
-  unsubscribe(serverId) {
-    const subId = this.subs.get(serverId);
-    if (subId) { this.pool.unsubscribe(subId); this.subs.delete(serverId); }
-  }
+  unsubscribe(serverId) { this.policy.unsubscribe(serverId, 'bans'); }
 }
 
 export const createBans = (opts) => new Bans(opts);
