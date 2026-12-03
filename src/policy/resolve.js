@@ -196,7 +196,7 @@ const resolveModeration = (state, byNs, now) => {
   for (const { ns, target, channel, event, body } of latest.values()) {
     if (ns === 'ban') state.banned.add(target);
     else if (ns === 'timeout' && Number(body.expiry) > nowSec) state.timeouts.set(target, Number(body.expiry));
-    else if (ns === 'mute' && body.action !== 'unmute') (state.muted.get(channel) || state.muted.set(channel, new Map()).get(channel)).set(target, event.created_at);
+    else if (ns === 'mute' && body.action !== 'unmute') (state.muted.get(channel) || state.muted.set(channel, new Map()).get(channel)).set(target, body.since > 0 && body.since < event.created_at ? body.since : event.created_at);
     else if (ns === 'kick') state.kickedAt.set(target, event.created_at);
     else if (ns === 'srvkick') state.serverKickedAt.set(target, event.created_at);
     else if (ns === 'vmod') state.voiceMods.set(target, { mute: body.mute === true, deaf: body.deaf === true, moveTo: typeof body.moveTo === 'string' ? body.moveTo.slice(0, 200) : '', moveAt: Number.isFinite(body.moveAt) ? body.moveAt : 0, at: event.created_at });

@@ -1,5 +1,6 @@
 import { dtag, parseDtag, replaceableTs } from './dtag.js';
 import { createPolicyStore } from './policy/store.js';
+import { lapsing } from './policy/lapse.js';
 
 const NAMED = ['admin', 'moderator', 'editor'];
 const LIST_OF = { admin: 'admins', moderator: 'mods', editor: 'editors' };
@@ -53,6 +54,19 @@ export class Roles extends EventTarget {
     this.dispatchEvent(new CustomEvent('updated', { detail: { serverId, next } }));
   }
 
+  _listsWith(serverId, targetPubkey, role) {
+    const next = this._lists(serverId);
+    for (const list of Object.keys(next)) next[list] = next[list].filter((p) => p !== targetPubkey);
+    if (LIST_OF[role]) next[LIST_OF[role]].push(targetPubkey);
+    return next;
+  }
+
+  wouldLapse(serverId, targetPubkey, role) {
+    if (!this.auth.pubkey || !this.isAdmin(serverId)) return [];
+    const change = { pubkey: this.auth.pubkey, tags: [['d', dtag('roles', serverId)]], content: JSON.stringify(this._listsWith(serverId, targetPubkey, role)) };
+    return lapsing({ events: this.policy.events(serverId), server: serverId, change });
+  }
+
   async setRole(serverId, targetPubkey, role) {
     if (!this.isOwner(serverId) && role === 'admin') throw new Error('Only owner can assign admin');
     if (!this.isAdmin(serverId)) throw new Error('Insufficient permissions');
@@ -60,9 +74,7 @@ export class Roles extends EventTarget {
     if (!this.isOwner(serverId) && this.getRole(serverId, targetPubkey) === 'admin') {
       throw new Error('Only the owner can change another admin\'s role');
     }
-    const next = this._lists(serverId);
-    for (const list of Object.keys(next)) next[list] = next[list].filter((p) => p !== targetPubkey);
-    if (LIST_OF[role]) next[LIST_OF[role]].push(targetPubkey);
+    const next = this._listsWith(serverId, targetPubkey, role);
     const signed = await this.auth.sign({ kind: 30078, created_at: replaceableTs(), tags: [['d', dtag('roles', serverId)]], content: JSON.stringify(next) });
     this.pool.publish(signed);
     this.policy.ingest(serverId, signed);

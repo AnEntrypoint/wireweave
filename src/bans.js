@@ -233,6 +233,28 @@ export class Bans extends EventTarget {
     return clean;
   }
 
+  async keep(serverId, items) {
+    this._assertStaff(serverId);
+    const signed = [];
+    for (const item of items) {
+      const { ns, pubkey, channel } = item;
+      const action = ns === 'mute' ? (item.since ? 'mute' : 'unmute') : ns;
+      const body = ns === 'timeout' ? { expiry: item.expiry }
+        : ns === 'mute' ? { channelId: channel, ...(item.since ? { since: item.since } : {}) }
+        : ns === 'vmod' ? { mute: item.mute, deaf: item.deaf }
+        : ns === 'modnick' ? { nick: item.nick }
+        : { timestamp: nowSec() };
+      signed.push(await this.auth.sign({
+        kind: 30078, created_at: replaceableTs(),
+        tags: [['d', ns === 'mute' ? dtag('mute', serverId, channel, pubkey) : dtag(ns, serverId, pubkey)], ['s', serverId], ...(ns === 'mute' ? [['channel', channel]] : [])],
+        content: JSON.stringify({ action, pubkey, ...body })
+      }));
+    }
+    for (const event of signed) { this.pool.publish(event); this.policy.ingest(serverId, event); }
+    this.policy.flush(serverId);
+    return signed.length;
+  }
+
   getAuditLog(serverId = null) {
     return serverId ? this.auditLog.filter((e) => e.serverId === serverId) : this.auditLog.slice();
   }
