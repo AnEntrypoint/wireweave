@@ -9,6 +9,7 @@ const NAMESPACE = 'sharesies'
 const JOIN_MS = 30000
 const MAX_INPUT = 8192
 const MAX_CHALLENGES = 3
+const STAGES = Object.freeze({ finding: 'looking for it on the relays', linking: 'opening a direct connection to it', admission: 'waiting to be let in' })
 const encoder = new TextEncoder()
 const decoder = new TextDecoder()
 const plain = (bytes) => decoder.decode(bytes).replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2066-\u2069]/g, '').slice(0, 200)
@@ -47,10 +48,12 @@ export class TerminalGuest extends EventTarget {
       this.pool.connect()
       this.data = createDataSession({ fsm: this.fsm, xstate: this.xstate, relayPool: this.pool, auth: this.auth, namespace: NAMESPACE, maxReassemblyBytes: 0, ...(this.createPeerConnection ? { createPeerConnection: this.createPeerConnection } : {}) })
       const connect = this.data._maybeConnect.bind(this.data)
-      this.data._maybeConnect = (peer) => { if (peer === delegation.host && this.state !== 'ended') connect(peer) }
+      this.data._maybeConnect = (peer) => { if (peer !== delegation.host || this.state === 'ended') return; if (this.stage === STAGES.finding) this.stage = STAGES.linking; connect(peer) }
+      this.data.addEventListener('peer-open', (e) => { if (e.detail.peerPubkey === delegation.host) this.stage = STAGES.admission })
       this.data.addEventListener('data', (e) => this._frame(e.detail))
       this.data.addEventListener('peer-close', (e) => { if (e.detail.peerPubkey === delegation.host && !e.detail.unreliable) this._end('the connection to the host closed') })
-      this.timer = setTimeout(() => this._end('the host did not answer: it may be offline'), this.joinMs)
+      this.stage = STAGES.finding
+      this.timer = setTimeout(() => this._end('the host did not answer: it may be offline (stopped while ' + this.stage + ')'), this.joinMs)
       await this.data.connect(await roomForHost(delegation.host), { displayName: 'guest' })
     } catch (error) {
       this._end(error?.message || 'could not join')
