@@ -1,7 +1,7 @@
 import { dtag, replaceableTs } from './dtag.js';
 import { createPolicyStore } from './policy/store.js';
 import { bitsOf, positionOf } from './policy/resolve.js';
-import { deniedSince } from './policy/decide.js';
+import { deniedSince, lineOf } from './policy/decide.js';
 import { MODERATION } from './policy/bits.js';
 
 const AUDIT_LOG_MAX = 200;
@@ -60,7 +60,11 @@ export class Bans extends EventTarget {
   }
   kickedAt(serverId, pubkey) { return this._state(serverId)?.kickedAt.get(pubkey) || 0; }
   voiceMod(serverId, pubkey) { return this._state(serverId)?.voiceMods.get(pubkey) || null; }
-  mutedSince(serverId, channelId, pubkey) { return this._state(serverId)?.muted.get(channelId)?.get(pubkey) ?? null; }
+  mutedSince(serverId, channelId, pubkey) {
+    const state = this._state(serverId);
+    const since = state ? lineOf(state, channelId).map((id) => state.muted.get(id)?.get(pubkey)).filter((at) => at !== undefined) : [];
+    return since.length ? Math.min(...since) : null;
+  }
   isMuted(serverId, channelId, pubkey) { return this.mutedSince(serverId, channelId, pubkey) !== null; }
 
   isTimedOut(serverId, pubkey) {

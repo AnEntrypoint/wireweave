@@ -40,7 +40,7 @@ export const applyThreadEvent = (store, serverId, event) => {
   return true;
 };
 
-export const composeThreads = (base, store, { isStaff, isBanned }) => {
+export const composeThreads = (base, store, { isStaff, isBanned, isRefused = () => false }) => {
   const modsFor = new Map();
   for (const m of store.mods.values()) { if (!modsFor.has(m.id)) modsFor.set(m.id, []); modsFor.get(m.id).push(m); }
   const allowed = (id, author) => (modsFor.get(id) || []).filter((m) => m.by === author || isStaff(m.by));
@@ -51,7 +51,7 @@ export const composeThreads = (base, store, { isStaff, isBanned }) => {
   const newest = [...store.threads.values()].sort((a, b) => b.createdAt - a.createdAt);
   for (const t of newest) {
     if (extra.length >= THREADS_PER_SERVER) break;
-    if (base.some((c) => c.id === t.id) || isBanned(t.createdBy)) continue;
+    if (base.some((c) => c.id === t.id) || isBanned(t.createdBy) || isRefused(t.createdBy, t.parentChannelId, t.createdAt)) continue;
     const parent = byId.get(t.parentChannelId);
     if (!parent || parent.parentChannelId || (!isStaff(t.createdBy) && !MEMBER_THREAD_PARENTS.has(parent.type))) continue;
     const mods = allowed(t.id, t.createdBy);

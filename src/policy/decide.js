@@ -4,12 +4,18 @@ import { dtag } from '../dtag.js';
 
 const MUTED_BITS = ['send', 'react', 'upload', 'thread', 'voice-speak', 'cap-host:terminal', 'cap-host:forward'];
 
+export const lineOf = (state, channel) => {
+  if (!channel) return [];
+  const parent = state.parents?.get(channel);
+  return parent ? [parent, channel] : [channel];
+};
+
 const overrideLayers = (state, subject, channel) => {
-  if (!channel || subject === state.owner) return [];
+  if (subject === state.owner) return [];
   const held = rolesOf(state, subject);
   const bridge = held.some((r) => r.id === BRIDGE);
-  return [[EVERYONE], held.map((r) => r.id), [subject]]
-    .map((layer) => layer.map((who) => state.overrides.get(channel + ':' + who)).filter(Boolean).map((o) => (bridge ? { ...o, allow: [] } : o)));
+  return lineOf(state, channel).flatMap((id) => [[EVERYONE], held.map((r) => r.id), [subject]]
+    .map((layer) => layer.map((who) => state.overrides.get(id + ':' + who)).filter(Boolean).map((o) => (bridge ? { ...o, allow: [] } : o))));
 };
 
 const channelBits = (state, subject, channel) => {
@@ -26,7 +32,7 @@ export const deniedSince = ({ state, subject, permission, channel = null }) => {
   let since = bitsOf(state, subject).has(permission) ? null : state.rules.at || 0;
   for (const found of overrideLayers(state, subject, channel)) {
     const denying = found.filter((o) => o.deny.includes(permission));
-    if (denying.length) since = Math.max(...denying.map((o) => o.at));
+    if (denying.length) since = Math.min(...denying.map((o) => o.at), ...(since === null ? [] : [since]));
     if (found.some((o) => o.allow.includes(permission))) since = null;
   }
   return since ?? 0;
@@ -35,15 +41,16 @@ export const deniedSince = ({ state, subject, permission, channel = null }) => {
 const no = (reason, until = null) => ({ allow: false, reason, until });
 const yes = { allow: true, reason: 'ok', until: null };
 
-export const decide = ({ state = null, events, server, now = Date.now(), verify, channel = null, subject, permission, target = null, joinedAt = null }) => {
-  const s = state || resolve({ events, server, now, verify });
+export const decide = ({ state = null, events, server, now = Date.now(), verify, channel = null, parents = null, subject, permission, target = null, joinedAt = null }) => {
+  const resolved = state || resolve({ events, server, now, verify });
+  const s = parents ? { ...resolved, parents } : resolved;
   if (!subject) return no('not-signed-in');
   if (subject !== s.owner) {
     if (s.banned.has(subject)) return no('banned');
     if (joinedAt !== null && (s.serverKickedAt.get(subject) || 0) >= joinedAt) return no('kicked');
     const until = s.timeouts.get(subject);
     if (until && until > Math.floor(now / 1000) && permission !== 'view') return no('timed-out', until);
-    if (channel && s.muted.get(channel)?.has(subject) && MUTED_BITS.includes(permission)) return no('muted');
+    if (MUTED_BITS.includes(permission) && lineOf(s, channel).some((id) => s.muted.get(id)?.has(subject))) return no('muted');
   }
   if (!channelBits(s, subject, channel).has(permission)) return no('missing-permission');
   if (target && subject !== s.owner && (target === s.owner || positionOf(s, subject) <= positionOf(s, target))) return no('outranked');

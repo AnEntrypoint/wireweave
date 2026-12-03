@@ -16,7 +16,7 @@ export class PolicyStore extends EventTarget {
   _entry(serverId) {
     let entry = this.servers.get(serverId);
     if (!entry) {
-      entry = { events: new Map(), state: null, holders: new Set(), asked: '', timer: null };
+      entry = { events: new Map(), state: null, holders: new Set(), asked: '', timer: null, parents: new Map(), lineage: '' };
       this.servers.set(serverId, entry);
     }
     return entry;
@@ -24,8 +24,18 @@ export class PolicyStore extends EventTarget {
 
   state(serverId) {
     const entry = this._entry(serverId);
-    entry.state ||= resolve({ events: [...entry.events.values()], server: serverId, verify: () => true });
+    entry.state ||= { ...resolve({ events: [...entry.events.values()], server: serverId, verify: () => true }), parents: entry.parents };
     return entry.state;
+  }
+
+  setParents(serverId, parents) {
+    const entry = this._entry(serverId);
+    const lineage = [...parents].map((pair) => pair.join(' ')).sort().join('\n');
+    if (lineage === entry.lineage) return;
+    entry.lineage = lineage;
+    entry.parents = parents;
+    entry.state = null;
+    entry.timer ||= setTimeout(() => this.flush(serverId), SETTLE_MS);
   }
 
   events(serverId) { return [...(this.servers.get(serverId)?.events.values() || [])]; }

@@ -63,7 +63,13 @@ export class Channels extends EventTarget {
   _compose(base) {
     const merged = mergeBridgeChannels({ channels: base, categories: this._ownCategories() }, this._bridged());
     this.categories = merged.categories;
-    return composeThreads(merged.channels, this._threads(), { isStaff: (pk) => this._isStaff(pk), isBanned: (pk) => !!this.bans?.isBanned(this.serverId, pk) });
+    const composed = composeThreads(merged.channels, this._threads(), {
+      isStaff: (pk) => this._isStaff(pk),
+      isBanned: (pk) => !!this.bans?.isBanned(this.serverId, pk),
+      isRefused: (pk, parentId, atSec) => !!this.bans?.channelRefuses(this.serverId, parentId, pk, 'thread', atSec)
+    });
+    this.policy?.setParents(this.serverId, new Map(composed.filter((c) => c.parentChannelId).map((c) => [c.id, c.parentChannelId])));
+    return composed;
   }
 
   _ingestBridge(serverId, event) {
@@ -114,7 +120,7 @@ export class Channels extends EventTarget {
     const me = this.auth.pubkey;
     const parent = this.channels.find((c) => c.id === parentId);
     if (!me || !this.serverId || !parent || parent.parentChannelId) return false;
-    if (this.bans && (this.bans.isBanned(this.serverId, me) || this.bans.isTimedOut(this.serverId, me) || this.bans.isMuted(this.serverId, parentId, me))) return false;
+    if (this.bans && (this.bans.isBanned(this.serverId, me) || this.bans.isTimedOut(this.serverId, me) || this.bans.isMuted(this.serverId, parentId, me) || !this.bans.can(this.serverId, me, 'thread', parentId))) return false;
     return this._isStaff(me) || MEMBER_THREAD_PARENTS.has(parent.type);
   }
 

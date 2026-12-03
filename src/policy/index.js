@@ -3,4 +3,4 @@ export { resolve, createState, ownerOf, positionOf, bitsOf, rolesOf, POLICY_KIND
 export { PolicyStore, createPolicyStore } from './store.js';
 export { lapsing } from './lapse.js';
 export { health, quorum, PROBE_MS, REDUCED_AFTER_MS, CLOSED_AFTER_MS } from '../capabilities/health.js';
-export { decide, deniedSince, filters, mayPublishBridgeState, mayPublishBridgeChannels } from './decide.js';
+export { decide, deniedSince, lineOf, filters, mayPublishBridgeState, mayPublishBridgeChannels } from './decide.js';
