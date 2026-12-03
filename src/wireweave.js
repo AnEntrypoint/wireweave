@@ -67,6 +67,7 @@ export const createWireweave = ({
   const channels = createChannels({ relayPool: pool, auth, roles, bans });
   roles.addEventListener('updated', () => channels.refresh());
   bans.addEventListener('updated', () => channels.refresh());
+  channels.addEventListener('bridged', () => chat.pruneDeleted());
   const reactions = createReactions({ relayPool: pool, auth });
   const mutes = createMutes({ relayPool: pool, auth });
   mutes.load();
@@ -90,6 +91,10 @@ export const createWireweave = ({
     }),
     isAdmin: (sid) => roles.isAdmin(sid),
     isRoleOf: (sid, pk) => roles.getRole(sid, pk),
+    mayRemove: (sid, pk, msg) => {
+      const channel = channels.bridgedChannelOf(sid, msg.channelRefs);
+      return !!channel && policy.decide(sid, pk, 'bridge-delete', { channel }).allow;
+    },
     bans, mutes,
     getEventHash: nostrTools.getEventHash,
     getNick: (pk) => (account && servers ? account.nickFor(pk, servers.currentServerId || '') : ''),

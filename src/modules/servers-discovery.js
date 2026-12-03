@@ -70,6 +70,15 @@ export const adminsFromRoleEvents = (serverId, events) => {
   return { owner, admins: owner ? admins.filter((p) => p !== owner) : [] };
 };
 
+export const refreshListing = (current, refresh) => ({
+  ...current,
+  ...Object.fromEntries(['name', 'description', 'icon'].filter((key) => refresh[key]).map((key) => [key, refresh[key]]))
+});
+
+const holdsBridge = (event) => {
+  try { const { roles } = JSON.parse(event.content); return Array.isArray(roles) && roles.includes('bridge'); } catch { return false; }
+};
+
 export const parseListing = (event) => {
   if (!event || event.kind !== DISCOVERY_KIND || !Array.isArray(event.tags)) return null;
   const d = (event.tags.find((t) => t[0] === 'd') || [])[1];
@@ -87,6 +96,7 @@ export const createServersDiscovery = ({ relayPool, auth, tombstones = null }) =
   const listings = new Map();
   const superseded = new Map();
   const roleEvents = new Map();
+  const memberEvents = new Map();
   const listeners = new Set();
   const watching = new Set();
   let browsing = false;
@@ -119,10 +129,23 @@ export const createServersDiscovery = ({ relayPool, auth, tombstones = null }) =
     notify();
   };
 
+  const ingestMember = (event, d) => {
+    if (event.pubkey !== ownerOf(serverIdOfDtag(d, 'member') || '')) return;
+    const prev = memberEvents.get(d);
+    if (prev && (prev.created_at > event.created_at || prev.id === event.id)) return;
+    memberEvents.set(d, event);
+    notify();
+  };
+
+  const isHolder = (serverId, pubkey) => {
+    const event = memberEvents.get(dtag('member', serverId, pubkey));
+    return !!event && holdsBridge(event);
+  };
+
   const onEvent = (event) => {
     if (!event || event.kind !== DISCOVERY_KIND) return;
     const d = (event.tags.find((t) => t[0] === 'd') || [])[1] || '';
-    if (d.startsWith('zellous-roles:')) ingestRoles(event); else ingestListing(event);
+    if (d.startsWith('zellous-roles:')) ingestRoles(event); else if (d.startsWith('zellous-member:')) ingestMember(event, d); else ingestListing(event);
   };
 
   const rolesFor = (serverId) => adminsFromRoleEvents(serverId, [...(roleEvents.get(serverId) || new Map()).values()]);
@@ -132,26 +155,39 @@ export const createServersDiscovery = ({ relayPool, auth, tombstones = null }) =
     const signers = new Set([owner, ...admins].filter(Boolean));
     const all = [...(listings.get(serverId) || new Map()).values()].sort((a, b) => b.at - a.at || (a.id < b.id ? -1 : 1));
     const valid = all.filter((l) => signers.has(l.by));
-    const invalid = all.filter((l) => !signers.has(l.by));
+    const others = all.filter((l) => !signers.has(l.by));
+    const invalid = others.filter((l) => !isHolder(serverId, l.by));
     const latest = valid[0] || null;
     const marked = valid.find((l) => l.status !== 'draft') || null;
     const current = marked || latest;
+    const refresh = marked && marked.status === 'listed' ? others.find((l) => isHolder(serverId, l.by) && l.at > marked.at) || null : null;
     return {
       serverId, owner, appointedAdmins: admins,
       status: marked && marked.status === 'listed' ? 'discoverable' : 'undiscoverable',
-      fields: current ? current.fields : cleanFields({}),
+      fields: refresh ? refreshListing(current.fields, refresh.fields) : current ? current.fields : cleanFields({}),
       latest, log: valid.filter((l) => l.action).slice(0, 10), invalid
     };
   };
 
   const watchRoles = () => {
     const ids = [...new Set([...listings.keys(), ...watching])].sort();
-    const key = ids.join('|');
+    const members = [];
+    for (const [serverId, byAuthor] of listings) {
+      const { owner, admins } = rolesFor(serverId);
+      if (!owner) continue;
+      for (const author of byAuthor.keys()) if (author !== owner && !admins.includes(author)) members.push([owner, dtag('member', serverId, author)]);
+    }
+    members.sort((a, b) => (a[1] < b[1] ? -1 : 1));
+    const key = [...ids, ...members.map((m) => m[1])].join('|');
     if (key === rolesKey) return;
     rolesKey = key;
     if (!ids.length) { relayPool.unsubscribe('discover-roles'); return; }
     const filters = [];
     for (let i = 0; i < ids.length; i += ROLES_BATCH) filters.push({ kinds: [DISCOVERY_KIND], '#d': ids.slice(i, i + ROLES_BATCH).map((id) => dtag('roles', id)) });
+    for (let i = 0; i < members.length; i += ROLES_BATCH) {
+      const batch = members.slice(i, i + ROLES_BATCH);
+      filters.push({ kinds: [DISCOVERY_KIND], authors: [...new Set(batch.map((m) => m[0]))], '#d': batch.map((m) => m[1]) });
+    }
     relayPool.subscribe('discover-roles', filters, onEvent);
   };
 

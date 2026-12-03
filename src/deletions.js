@@ -4,9 +4,10 @@ const BATCH_GAP_MS = 80;
 const TRUSTED_ROLES = ['owner', 'admin'];
 
 export class Deletions {
-  constructor({ pool, isRoleOf }) {
+  constructor({ pool, isRoleOf, mayRemove = () => false }) {
     this.pool = pool;
     this.isRoleOf = isRoleOf;
+    this.mayRemove = mayRemove;
     this.claims = new Map();
     this.queued = new Set();
     this.asked = new Set();
@@ -32,7 +33,7 @@ export class Deletions {
   covers(msg, serverId) {
     const authors = this.claims.get(msg.id);
     if (!authors) return false;
-    return authors.has(msg.userId) || [...authors].some((a) => TRUSTED_ROLES.includes(this.isRoleOf(serverId, a)));
+    return authors.has(msg.userId) || [...authors].some((a) => TRUSTED_ROLES.includes(this.isRoleOf(serverId, a)) || this.mayRemove(serverId, a, msg));
   }
 
   fetch(ids, onChange) {

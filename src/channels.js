@@ -1,6 +1,7 @@
 import { dtag, replaceableTs } from './dtag.js';
 import { normalizeChannelData } from './channels-normalize.js';
 import { bridgeChannelsDtag, mergeBridgeChannels, parseBridgeChannels } from './bridge-channels.js';
+import { hexChannelId } from './channel-hex.js';
 import { mayPublishBridgeChannels } from './policy/decide.js';
 import { ownerOf } from './policy/resolve.js';
 import { MEMBER_THREAD_PARENTS, THREADS_PER_AUTHOR, THREAD_NAME_MAX, applyThreadEvent, composeThreads, emptyThreadStore, newThreadId, threadFilter, threadTag } from './channel-threads.js';
@@ -26,6 +27,7 @@ export class Channels extends EventTarget {
     this.pool = relayPool; this.auth = auth; this.roles = roles; this.bans = bans; this.policy = policy;
     this._bridgeLists = new Map();
     this._bridgeAsked = '';
+    this._bridgedKey = ''; this._bridgedFor = ''; this._bridgedHex = new Map();
     policy?.addEventListener('updated', (e) => { if (e.detail.serverId === this.serverId) { this._watchBridge(); this.refresh(); } });
     this._threadStores = new Map();
     this._threadTimer = null;
@@ -60,8 +62,25 @@ export class Channels extends EventTarget {
       .map(([, entry]) => entry.list);
   }
 
+  bridgedChannelOf(serverId, refs) {
+    if (serverId !== this._bridgedFor || !refs?.length || !refs.every((ref) => this._bridgedHex.has(ref))) return null;
+    return this._bridgedHex.get(refs[0]);
+  }
+
+  async _noteBridged(serverId, ids) {
+    const key = serverId + ' ' + ids.join(' ');
+    if (key === this._bridgedKey) return;
+    this._bridgedKey = key;
+    const pairs = await Promise.all(ids.map(async (id) => [await hexChannelId(id, serverId), id]));
+    if (key !== this._bridgedKey) return;
+    this._bridgedFor = serverId;
+    this._bridgedHex = new Map(pairs);
+    this._emit('bridged', { serverId });
+  }
+
   _compose(base) {
     const merged = mergeBridgeChannels({ channels: base, categories: this._ownCategories() }, this._bridged());
+    if (this.serverId) this._noteBridged(this.serverId, merged.channels.filter((c) => c.bridged).map((c) => c.id));
     this.categories = merged.categories;
     const composed = composeThreads(merged.channels, this._threads(), {
       isStaff: (pk) => this._isStaff(pk),

@@ -48,7 +48,7 @@ const supersedes = (edit, other) => edit.edited && other.userId === edit.userId 
 export const applyEdits = (list) => list.filter((m) => !list.some((e) => e !== m && supersedes(e, m)));
 
 export class Chat extends EventTarget {
-  constructor({ relayPool, auth, getChannelContext = () => ({ channelId: null, serverId: '' }), isAdmin = () => false, isRoleOf = () => 'member', bans = null, mutes = null, getEventHash = null, powDifficulty = 0, getNick = null, isServerDeleted = () => false }) {
+  constructor({ relayPool, auth, getChannelContext = () => ({ channelId: null, serverId: '' }), isAdmin = () => false, isRoleOf = () => 'member', mayRemove, bans = null, mutes = null, getEventHash = null, powDifficulty = 0, getNick = null, isServerDeleted = () => false }) {
     super();
     if (!relayPool || !auth) throw new Error('Chat: relayPool + auth required');
     this.pool = relayPool; this.auth = auth;
@@ -62,7 +62,7 @@ export class Chat extends EventTarget {
     this.typers = new Map(); this.lastTypingSent = 0; this.typingTimer = null;
     this.messages = [];
     this.deletedIds = new Set();
-    this.deletions = new Deletions({ pool: relayPool, isRoleOf: (sid, pk) => this.isRoleOf(sid, pk) });
+    this.deletions = new Deletions({ pool: relayPool, isRoleOf: (sid, pk) => this.isRoleOf(sid, pk), mayRemove });
     this._historyStartSec = 0;
     this.profiles = new Map(); this.fetching = new Set();
     this._sendTimes = [];
@@ -428,7 +428,7 @@ export class Chat extends EventTarget {
     const editTag = (event.tags || []).find((t) => t[0] === 'edit' && t[1]);
     const originalSec = editTag ? Number(editTag[2]) : 0;
     const edit = originalSec > 0 && originalSec <= event.created_at ? { edited: true, editOf: editTag[1], editedAt: event.created_at * 1000 } : null;
-    return { ...(edit || {}), id: event.id, type: 'text', userId: event.pubkey, ...(bridgeUser ? { bridgeUser } : {}), content: event.content, timestamp: (edit ? originalSec : event.created_at) * 1000, tags: tTags, replyTo, ...(media ? { media } : {}), ...(previews.length ? { previews } : {}), ...(mentioned.length ? { mentions: mentioned } : {}) };
+    return { ...(edit || {}), id: event.id, type: 'text', userId: event.pubkey, ...(bridgeUser ? { bridgeUser } : {}), channelRefs: (event.tags || []).filter((t) => t[0] === 'e' && t[3] !== 'reply').map((t) => t[1]), content: event.content, timestamp: (edit ? originalSec : event.created_at) * 1000, tags: tTags, replyTo, ...(media ? { media } : {}), ...(previews.length ? { previews } : {}), ...(mentioned.length ? { mentions: mentioned } : {}) };
   }
 
   _addMessage(msg) {
