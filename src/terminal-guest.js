@@ -9,6 +9,8 @@ const NAMESPACE = 'sharesies'
 const JOIN_MS = 30000
 const MAX_INPUT = 8192
 const MAX_CHALLENGES = 3
+const SLICE_MS = 12
+const OUTPUT_BACKLOG = 1024 * 1024
 const STAGES = Object.freeze({ finding: 'looking for it on the relays', linking: 'opening a direct connection to it', admission: 'waiting to be let in' })
 const encoder = new TextEncoder()
 const decoder = new TextDecoder()
@@ -32,6 +34,10 @@ export class TerminalGuest extends EventTarget {
     this.challenges = 0
     this.pool = null
     this.data = null
+    this.queue = []
+    this.queued = 0
+    this.spent = 0
+    this.slice = null
   }
 
   async join() {
@@ -104,21 +110,54 @@ export class TerminalGuest extends EventTarget {
       this._set('live')
       this._emit('view', view)
     } else if (type === FRAME.STDOUT || type === FRAME.STDERR) {
-      this._emit('output', { bytes: this.filter(body) })
+      this._output(body)
     } else if (type === FRAME.RESIZE && body.length === 8) {
       const size = new DataView(body.buffer, body.byteOffset, 8)
       this._emit('size', { cols: Math.min(500, size.getUint32(0) || 80), rows: Math.min(200, size.getUint32(4) || 24) })
     } else if (type === FRAME.NOTICE) {
+      this._draw(true)
       this._end(plain(body) || 'the host closed the session')
     } else if (type === FRAME.EXIT) {
+      this._draw(true)
       this._end('the program on the other machine exited')
     }
+  }
+
+  _output(body) {
+    this.queue.push(body)
+    this.queued += body.length
+    if (this.queued > OUTPUT_BACKLOG) {
+      this.queue = [body]
+      this.queued = body.length
+      this.filter = createTerminalFilter()
+      this._emit('skipped', {})
+    }
+    this._draw()
+  }
+
+  // Filtering a flood in the message handlers alone freezes the page until the flood ends, so each turn gets a slice.
+  _draw(all = false) {
+    while (this.queue.length && (all || this.spent < SLICE_MS)) {
+      const body = this.queue.shift()
+      this.queued -= body.length
+      const from = performance.now()
+      this._emit('output', { bytes: this.filter(body) })
+      this.spent += performance.now() - from
+    }
+    if (this.slice || (!this.spent && !this.queue.length)) return
+    this.slice = setTimeout(() => {
+      this.slice = null
+      this.spent = 0
+      this._draw()
+    }, 0)
   }
 
   _end(reason) {
     if (this.state === 'ended') return
     this.reason = reason
     clearTimeout(this.timer)
+    clearTimeout(this.slice)
+    this.queue = []
     this._set('ended')
     const { data, pool } = this
     this.data = null
