@@ -91,7 +91,8 @@ export const createWireweave = ({
     isServerDeleted: (sid) => !!servers && servers.isDeleted(sid)
   });
   const remote = nip46 ? createRemoteSigner({ auth, nostrTools, nip46, storage }) : null;
-  const account = createAccount({ relayPool: pool, auth, presence, mutes, chat, nostrTools, storage, prefsIO });
+  const account = createAccount({ relayPool: pool, auth, presence, mutes, bans, chat, nostrTools, storage, prefsIO });
+  bans.addEventListener('updated', (e) => servers?.obeyKick(e.detail.serverId, bans.kickedFromServerAt(e.detail.serverId, auth.pubkey)));
 
   let previousServerId = null;
   const watchJoined = () => unread.watchServers((servers.servers || []).map((s) => s.id));

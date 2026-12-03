@@ -1,4 +1,4 @@
-const NAMESPACES = new Set(['ban', 'timeout', 'kick', 'vmod', 'page', 'channels', 'roles', 'settings', 'unban', 'mute', 'pins', 'polls', 'selfroles', 'presence', 'account', 'nick', 'pageshare', 'discover', 'sound', 'radio', 'soundboard', 'soundboard-hide', 'soundboard-mute', 'voice-guests', 'thread', 'thread-mod']);
+const NAMESPACES = new Set(['ban', 'timeout', 'kick', 'vmod', 'srvkick', 'modnick', 'page', 'channels', 'roles', 'settings', 'unban', 'mute', 'pins', 'polls', 'selfroles', 'presence', 'account', 'nick', 'pageshare', 'discover', 'sound', 'radio', 'soundboard', 'soundboard-hide', 'soundboard-mute', 'voice-guests', 'thread', 'thread-mod']);
 
 const PREFIX = 'zellous-';
 

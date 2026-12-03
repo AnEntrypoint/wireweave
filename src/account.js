@@ -48,10 +48,11 @@ const fail = (message) => { throw new Error(message); };
 const clean = (s, max) => String(s == null ? '' : s).replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '').trim().slice(0, max);
 
 export class Account extends EventTarget {
-  constructor({ relayPool, auth, presence, mutes, chat = null, nostrTools, storage = null, fetchImpl = null, prefsIO = null } = {}) {
+  constructor({ relayPool, auth, presence, mutes, bans = null, chat = null, nostrTools, storage = null, fetchImpl = null, prefsIO = null } = {}) {
     super();
     if (!relayPool || !auth || !nostrTools) throw new Error('Account: relayPool + auth + nostrTools required');
-    this.pool = relayPool; this.auth = auth; this.presence = presence; this.mutes = mutes; this.chat = chat;
+    this.pool = relayPool; this.auth = auth; this.presence = presence; this.mutes = mutes; this.bans = bans; this.chat = chat;
+    bans?.addEventListener('updated', (e) => { if (e.detail?.data?.modNicks) this._emit('nick', { serverId: e.detail.serverId }); });
     this.NT = nostrTools; this.storage = storage;
     this.fetch = fetchImpl || (typeof fetch !== 'undefined' ? fetch.bind(globalThis) : null);
     this.prefsIO = prefsIO;
@@ -502,7 +503,12 @@ export class Account extends EventTarget {
     return found;
   }
 
-  nickFor(pubkey, serverId) { const r = this.nicks.get((serverId || '') + '|' + pubkey); return r ? r.nick : ''; }
+  nickFor(pubkey, serverId) {
+    const r = this.nicks.get((serverId || '') + '|' + pubkey);
+    const set = this.bans?.moderatorNick(serverId || '', pubkey);
+    if (set && set.at >= (r?.at || 0)) return set.nick;
+    return r ? r.nick : '';
+  }
   serverAvatarFor(pubkey, serverId) { const r = this.nicks.get((serverId || '') + '|' + pubkey); return r ? r.avatar : ''; }
 
   avatarOf(pubkey, serverId) {

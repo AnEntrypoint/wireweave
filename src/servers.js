@@ -8,6 +8,7 @@ const ZERO_OWNER = '0'.repeat(64);
 const OWN_DTAG_NAMESPACES = ['channels', 'roles', 'settings', 'selfroles', 'discover'];
 const MEMBER_KINDS = [42, 7];
 const ICON_MAX = 500;
+const JOINED_AT = 'zn_joinedAt:';
 
 export const validIcon = (value) => {
   if (typeof value !== 'string' || value.length > ICON_MAX || /[\s"'<>]/.test(value)) return null;
@@ -208,7 +209,7 @@ export class Servers extends EventTarget {
       const joined = JSON.parse(this.storage.getItem('zn_joined_servers') || '[]');
       if (!joined.includes(serverId)) { joined.push(serverId); safeSetItem(this.storage, this, 'zn_joined_servers', JSON.stringify(joined)); }
     } catch {}
-    if (!this.servers.find(s => s.id === serverId)) { this.servers = [...this.servers, { id: serverId, name: name || serverId.slice(0, 8), iconColor }]; this._persist(); this._emit('updated', { servers: this.servers }); }
+    if (!this.servers.find(s => s.id === serverId)) { safeSetItem(this.storage, this, JOINED_AT + serverId, String(Math.floor(Date.now() / 1000))); this.servers = [...this.servers, { id: serverId, name: name || serverId.slice(0, 8), iconColor }]; this._persist(); this._emit('updated', { servers: this.servers }); }
     const [author, dTag] = serverId.split(':');
     if (serverId.split(':').length === 2 && author !== this.auth.pubkey && author !== ZERO_OWNER) this._resolveJoined(author, [dTag]);
     if (select) await this.switchTo(serverId);
@@ -226,6 +227,15 @@ export class Servers extends EventTarget {
   }
 
   async leave(serverId) { return this.delete(serverId); }
+
+  async obeyKick(serverId, at) {
+    if (!at || at <= Number(this.storage.getItem(JOINED_AT + serverId) || 0)) return;
+    const server = this.servers.find((s) => s.id === serverId);
+    if (!server) return;
+    safeSetItem(this.storage, this, JOINED_AT + serverId, String(at));
+    await this.leave(serverId);
+    this._emit('kicked', { serverId, name: server.name });
+  }
 
   async switchTo(serverId) {
     if (serverId && this.deleted.has(serverId)) serverId = null;
