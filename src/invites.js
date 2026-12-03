@@ -132,6 +132,27 @@ export class Invites {
     await this._admitting(serverId, joiner, { admitted });
   }
 
+  async setScreening(serverId, on) {
+    if (this.auth.pubkey !== ownerOf(serverId)) throw new Error('only the owner changes who may join');
+    const { policy } = await this._screen(serverId);
+    const d = dtag('rules', serverId);
+    const last = policy.filter((e) => e.pubkey === this.auth.pubkey && dOf(e) === d).sort((a, b) => b.created_at - a.created_at)[0];
+    const { screening, ...rest } = last ? bodyOf(last) : {};
+    const body = on ? { ...rest, screening: screening || { since: Math.floor(Date.now() / 1000) } } : rest;
+    const signed = await this.auth.sign({ kind: POLICY_KIND, created_at: replaceableTs(), tags: [['d', d], ['s', serverId]], content: JSON.stringify(body) });
+    if (!await this.pool.publishAndWait(signed)) throw new Error('no relay accepted it');
+    this.policy.ingest(serverId, signed);
+  }
+
+  requestFilters(serverIds) { return [{ kinds: [POLICY_KIND], '#t': serverIds.map(tagOf), limit: LIMIT }]; }
+
+  readRequest(serverId, event) {
+    const prefix = dtag('invite-use', serverId) + ':';
+    const d = dOf(event);
+    const param = d.startsWith(prefix) ? d.slice(prefix.length) : '';
+    return parseInvite(param) ? { param, joiner: event.pubkey, at: event.created_at } : null;
+  }
+
   // The invite's maker signs the ticket while online; the joiner's own use record only asks for it.
   async redeem(serverId, param, joiner) {
     const ref = parseInvite(param);
