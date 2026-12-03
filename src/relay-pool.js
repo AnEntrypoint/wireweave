@@ -7,10 +7,12 @@ const DEFAULT_RELAYS = [
   'wss://relay.snort.social',
   'wss://relay.nostr.net',
   'wss://nostr.sathoarder.com',
-  'wss://purplerelay.com'
+  'wss://purplerelay.com',
+  'wss://relay.nostrcheck.me'
 ];
 
 const LEGACY_DEFAULT_LISTS = [
+  ['wss://relay.primal.net', 'wss://relay.snort.social', 'wss://relay.nostr.net', 'wss://nostr.sathoarder.com', 'wss://purplerelay.com'],
   ['wss://relay.primal.net', 'wss://relay.snort.social', 'wss://relay.nostr.net', 'wss://nostr.sathoarder.com'],
   ['wss://relay.damus.io', 'wss://relay.primal.net', 'wss://nos.lol', 'wss://relay.snort.social'],
   ['wss://relay.primal.net', 'wss://nos.lol', 'wss://offchain.pub', 'wss://nostr-pub.wellorder.net', 'wss://relay.snort.social', 'wss://relay.damus.io'],
@@ -55,7 +57,8 @@ const AUTH_RETRY_MAX = 8;
 const ACCEPTED_REASONS = /^(duplicate|exists)/i;
 const SUB_LIMIT_REASON = /subscription limit|too many (concurrent )?(subscriptions|reqs)/i;
 const AUTH_REASONS = /^auth-required|^restricted:.*auth/i;
-const subPriority = (subId) => (/^(chat-|dm-|[a-z]+-collect-)/.test(subId) ? 0 : /^profile/.test(subId) ? 3 : 1);
+const SUB_TIERS = [/^(chat-|dm-|forum-|policy-|channels-|voice-presence-|voice-signals-|joined-server-|my-servers|[a-z]+-collect-)/, /^(unread-|discover-|presence-|profiles-live|events-server-|soundboard-|selfroles-|mutes-|nicks-|pages-|voice-rooms-|edges-voice-rooms-)/, /^profile/];
+const subPriority = (subId) => (SUB_TIERS[0].test(subId) ? 0 : SUB_TIERS[2].test(subId) && !SUB_TIERS[1].test(subId) ? 3 : SUB_TIERS[1].test(subId) ? 2 : 1);
 const jitter = (ms) => Math.round(ms * (0.75 + Math.random() * 0.5));
 
 const EWMA_ALPHA = 0.3;
@@ -513,7 +516,8 @@ export class RelayPool extends EventTarget {
     if (!relay || !/too many/i.test(message)) return;
     let dropped = null;
     for (const [subId, sentAt] of relay._eoseReqSentAt || []) {
-      if (relay.subIds.has(subId) && (!dropped || sentAt > relay._eoseReqSentAt.get(dropped))) dropped = subId;
+      if (!relay.subIds.has(subId)) continue;
+      if (!dropped || subPriority(subId) > subPriority(dropped) || (subPriority(subId) === subPriority(dropped) && sentAt > relay._eoseReqSentAt.get(dropped))) dropped = subId;
     }
     if (!dropped) return;
     this._parkSub(relay, dropped);
@@ -531,8 +535,7 @@ export class RelayPool extends EventTarget {
       this._maybeAuth(url);
     } else if (code === 'rate-limited' && SUB_LIMIT_REASON.test(reason)) {
       relay.maxReqs = Math.max(MIN_MAX_REQS, relay.subIds.size);
-      if (!relay.queue.includes(subId)) relay.queue.push(subId);
-      relay.queue.sort((a, b) => subPriority(a) - subPriority(b));
+      this._sendReq(url, relay, subId);
     } else if (code === 'rate-limited') {
       relay.rateLimitLevel += 1;
       relay.rateLimitedUntil = Date.now() + Math.min(RATE_LIMIT_BASE_MS * 2 ** (relay.rateLimitLevel - 1), RATE_LIMIT_MAX_MS);

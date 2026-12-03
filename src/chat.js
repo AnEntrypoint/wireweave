@@ -206,8 +206,7 @@ export class Chat extends EventTarget {
     if (this.activeScope) {
       this.pool.unsubscribe('chat-' + this.activeScope);
       this.pool.unsubscribe('chat-older-' + this.activeScope);
-      this.pool.unsubscribe('chat-deletions-' + this.activeScope);
-      this.pool.unsubscribe('chat-typing-' + this.activeScope);
+      this.pool.unsubscribe('chat-live-' + this.activeScope);
     }
     const scope = serverId && channelId && !this.isServerDeleted(serverId) ? serverId + '|' + channelId : null;
     this.activeScope = scope;
@@ -260,9 +259,10 @@ export class Chat extends EventTarget {
       this._addMessage({ ...this._eventToMsg(ev), send: { state: 'queued', ok: 0, failed: 0, total: 0, failures: [] } });
     }
     this.typers.clear();
-    this.pool.subscribe('chat-typing-' + scope,
-      [{ kinds: [TYPING_KIND], '#e': [chanHex], since: Math.floor(Date.now() / 1000) - 5 }],
+    this.pool.subscribe('chat-live-' + scope,
+      [{ kinds: [TYPING_KIND], '#e': [chanHex], since: Math.floor(Date.now() / 1000) - 5 }, { kinds: [5], since: this._historyStartSec - DELETION_LIVE_SLACK_S }],
       (ev) => {
+        if (ev.kind === 5) { if (this.deletions.claim(ev)) this.pruneDeleted(); return; }
         if (this.activeScope !== scope || ev.pubkey === this.auth.pubkey || this._isBlocked(serverId, ev.pubkey, channelId)) return;
         if (!(ev.tags || []).some((t) => t[0] === 'e' && t[1] === chanHex)) return;
         this.typers.set(ev.pubkey, Date.now() + TYPING_TTL_MS);
@@ -270,9 +270,6 @@ export class Chat extends EventTarget {
         clearTimeout(this.typingTimer);
         this.typingTimer = setTimeout(() => this._emitTyping(), TYPING_TTL_MS + 50);
       });
-    this.pool.subscribe('chat-deletions-' + scope,
-      [{ kinds: [5], since: this._historyStartSec - DELETION_LIVE_SLACK_S }],
-      (ev) => { if (this.deletions.claim(ev)) this.pruneDeleted(); });
   }
 
   async editMessage(id, content, { mentions = [] } = {}) {

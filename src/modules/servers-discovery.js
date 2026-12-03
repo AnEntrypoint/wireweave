@@ -184,16 +184,20 @@ export const createServersDiscovery = ({ relayPool, auth, tombstones = null }) =
     return signed;
   };
 
+  const watchAll = () => {
+    if (!watching.size) return relayPool.unsubscribe('discover-watch');
+    relayPool.subscribe('discover-watch', [{ kinds: [DISCOVERY_KIND], '#d': [...watching].sort().flatMap((id) => [dtag('discover', id), dtag('roles', id)]) }], onEvent);
+  };
+
   return {
     view,
     watch(serverId) {
       if (!serverId || watching.has(serverId)) return;
       watching.add(serverId);
-      relayPool.subscribe('discover-watch-' + serverId.slice(0, 40), [{ kinds: [DISCOVERY_KIND], '#d': [dtag('discover', serverId), dtag('roles', serverId)] }], onEvent);
+      watchAll();
     },
     unwatch(serverId) {
-      if (!watching.delete(serverId)) return;
-      relayPool.unsubscribe('discover-watch-' + serverId.slice(0, 40));
+      if (watching.delete(serverId)) watchAll();
     },
     browse() {
       if (browsing) return;
