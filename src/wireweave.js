@@ -92,6 +92,7 @@ export const createWireweave = ({
   });
   const remote = nip46 ? createRemoteSigner({ auth, nostrTools, nip46, storage }) : null;
   const account = createAccount({ relayPool: pool, auth, presence, mutes, bans, chat, nostrTools, storage, prefsIO });
+  roles.addEventListener('updated', () => chat.pruneDeleted());
   bans.addEventListener('updated', (e) => servers?.obeyKick(e.detail.serverId, bans.kickedFromServerAt(e.detail.serverId, auth.pubkey)));
 
   let previousServerId = null;

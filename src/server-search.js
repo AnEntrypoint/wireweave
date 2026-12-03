@@ -2,36 +2,30 @@ import { hexChannelId } from './channel-hex.js';
 
 const SEARCH_LIMIT = 500;
 const SEARCH_WAIT_MS = 6000;
-const DELETION_CHUNK = 200;
+const DELETION_CHUNK = 100;
 const EMIT_GAP_MS = 120;
 
 export function watchServer(chat, { serverId, channelIds, applyEdits, onChange }) {
   const subId = 'chat-search-' + serverId;
   const found = new Map();
-  const gone = new Set();
+  const watched = new Set();
   const deletions = [];
   let loading = true;
   let stopped = false;
   let timer = null;
-  const list = () => applyEdits([...found.values()].filter((m) => !gone.has(m.id) && !chat.deletedIds?.has(m.id))).sort((a, b) => b.timestamp - a.timestamp);
+  const list = () => applyEdits([...found.values()].filter((m) => !chat._isGone(m, serverId))).sort((a, b) => b.timestamp - a.timestamp);
   const emit = () => {
     if (stopped || timer) return;
     timer = setTimeout(() => { timer = null; if (!stopped) onChange({ list: list(), loading }); }, EMIT_GAP_MS);
   };
   const watchDeletions = () => {
-    const ids = [...found.keys()];
+    const ids = [...found.keys()].filter((id) => !watched.has(id));
     for (let i = 0; i < ids.length; i += DELETION_CHUNK) {
-      const id = subId + '-del-' + i;
+      const id = subId + '-del-' + deletions.length;
+      const chunk = ids.slice(i, i + DELETION_CHUNK);
+      for (const target of chunk) watched.add(target);
       deletions.push(id);
-      chat.pool.subscribe(id, [{ kinds: [5], '#e': ids.slice(i, i + DELETION_CHUNK) }], (event) => {
-        for (const tag of event.tags || []) {
-          const target = tag[0] === 'e' && found.get(tag[1]);
-          if (!target) continue;
-          if (target.userId !== event.pubkey && !['owner', 'admin', 'moderator'].includes(chat.isRoleOf(serverId, event.pubkey))) continue;
-          gone.add(target.id);
-          emit();
-        }
-      });
+      chat.pool.subscribe(id, [{ kinds: [5], '#e': chunk }], (event) => { if (chat.deletions.claim(event)) emit(); });
     }
   };
   const settle = () => { if (stopped || !loading) return; loading = false; watchDeletions(); emit(); };
@@ -43,6 +37,7 @@ export function watchServer(chat, { serverId, channelIds, applyEdits, onChange }
       const root = (event.tags || []).find((t) => t[0] === 'e' && channels.has(t[1]));
       if (!root || found.has(event.id) || chat._isBlocked(serverId, event.pubkey)) return;
       found.set(event.id, { ...chat._eventToMsg(event), channelId: channels.get(root[1]) });
+      if (!loading) watchDeletions();
       emit();
     }, chat.pool.eoseFromAll(settle, SEARCH_WAIT_MS));
   });

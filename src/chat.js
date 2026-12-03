@@ -2,6 +2,7 @@ import { buildMentionTags, mentionTagsOf } from './mentions.js';
 import { joinContent, greetingFor } from './membership.js';
 import { hexChannelId } from './channel-hex.js';
 import { watchServer } from './server-search.js';
+import { Deletions } from './deletions.js';
 import { safeImageUrl } from './account.js';
 const BRIDGE_TAG = 'zdb-bridge';
 const BRIDGE_USER_PREFIX = 'zdb-user:';
@@ -9,8 +10,7 @@ const safeDecode = (s) => { try { return decodeURIComponent(s); } catch { return
 const TYPING_KIND = 20042;
 const TYPING_TTL_MS = 6000;
 const TYPING_THROTTLE_MS = 3000;
-const DELETION_LOOKBACK_S = 7 * 86400;
-const DELETION_LIMIT = 300;
+const DELETION_LIVE_SLACK_S = 300;
 
 
 const countLeadingZeroBits = (hexId) => {
@@ -61,6 +61,9 @@ export class Chat extends EventTarget {
     this.activeScope = null;
     this.typers = new Map(); this.lastTypingSent = 0; this.typingTimer = null;
     this.messages = [];
+    this.deletedIds = new Set();
+    this.deletions = new Deletions({ pool: relayPool, isRoleOf: (sid, pk) => this.isRoleOf(sid, pk) });
+    this._historyStartSec = 0;
     this.profiles = new Map(); this.fetching = new Set();
     this._sendTimes = [];
     this._profileQueue = new Set();
@@ -82,6 +85,26 @@ export class Chat extends EventTarget {
     if (this._sendTimes.length < this.rateLimitMax) return 0;
     return this._sendTimes[0] + this.rateLimitWindowMs - now;
   }
+
+  _isGone(msg, serverId) { return this.deletedIds.has(msg.id) || this.deletions.covers(msg, serverId); }
+
+  pruneDeleted() {
+    const { serverId } = this.getChannelContext();
+    const next = this.messages.filter((m) => !this._isGone(m, serverId));
+    if (next.length === this.messages.length) return;
+    this.messages = next;
+    this._emit('messages', { list: next });
+  }
+
+  _notePage(messages, serverId) {
+    for (const m of messages) {
+      this._cursorSec = Math.min(this._cursorSec, Math.floor(m.timestamp / 1000));
+      if (this._isGone(m, serverId)) this._dropped.add(m.id);
+    }
+    return messages.filter((m) => !this._isGone(m, serverId));
+  }
+
+  _checkDeleted(messages) { return this.deletions.fetch(messages.map((m) => m.id), () => this.pruneDeleted()); }
 
   async send(content, { announcement = false, replyTo = null, previews = [], mentions = [], _ctx = null, _queued = false } = {}) {
     const { channelId, serverId, channelType } = _ctx || this.getChannelContext();
@@ -190,33 +213,44 @@ export class Chat extends EventTarget {
     this.messages = [];
     this.history = { loading: !!scope, olderLoading: false, olderLoaded: false, complete: false };
     this._emit('history', this.history);
-    this.deletedIds = this.deletedIds || new Set();
+    this.deletions.reset();
+    this._historyStartSec = Math.floor(Date.now() / 1000);
+    this._cursorSec = this._historyStartSec;
+    this._dropped = new Set();
     this._emit('messages', { list: [] });
     if (!scope) return;
     const chanHex = await hexChannelId(channelId, serverId);
     if (this.activeScope !== scope) return;
     const collected = [];
     let loaded = false;
+    let shown = Promise.resolve();
     const settle = () => { if (this.activeScope === scope && this.history.loading) this._setHistory({ loading: false }); };
-    const everyone = this.pool.eoseFromAll(settle, HISTORY_WAIT_MS);
+    const everyone = this.pool.eoseFromAll(() => shown.then(settle), HISTORY_WAIT_MS);
     this.pool.subscribe('chat-' + scope,
       [{ kinds: [42], '#e': [chanHex], limit: 50 }],
       (ev) => {
         if (!((ev.tags || []).some(t => t[0] === 'e' && t[1] === chanHex) && !this._isBlocked(serverId, ev.pubkey) && !this.deletedIds.has(ev.id))) return;
         const msg = this._eventToMsg(ev);
+        if (this.deletions.covers(msg, serverId)) return;
         if (this.activeScope !== scope) return;
         if (loaded) this._addMessage(msg); else collected.push(msg);
       },
       (url) => {
+        if (!loaded && this.activeScope === scope) {
+          loaded = true;
+          const first = collected.slice();
+          shown = this._checkDeleted(first).then(() => {
+            if (this.activeScope !== scope) return;
+            this._notePage(first, serverId);
+            const known = new Set(first.map((m) => m.id));
+            const merged = [...first, ...this.messages.filter((m) => !known.has(m.id))].filter((m) => !this._isGone(m, serverId));
+            merged.sort((a, b) => a.timestamp - b.timestamp);
+            this.messages = applyEdits(merged);
+            this._emit('messages', { list: this.messages });
+            if (this.messages.length) settle();
+          });
+        }
         everyone(url);
-        if (loaded || this.activeScope !== scope) return;
-        loaded = true;
-        const known = new Set(collected.map((m) => m.id));
-        const merged = [...collected, ...this.messages.filter((m) => !known.has(m.id) && !this.deletedIds.has(m.id))];
-        merged.sort((a, b) => a.timestamp - b.timestamp);
-        this.messages = applyEdits(merged);
-        this._emit('messages', { list: this.messages });
-        if (this.messages.length) settle();
       });
     for (const ev of (this.pool.outboxEvents ? this.pool.outboxEvents() : [])) {
       if (ev.kind !== 42 || ev.pubkey !== this.auth.pubkey || !(ev.tags || []).some((t) => t[0] === 'e' && t[1] === chanHex)) continue;
@@ -234,16 +268,8 @@ export class Chat extends EventTarget {
         this.typingTimer = setTimeout(() => this._emitTyping(), TYPING_TTL_MS + 50);
       });
     this.pool.subscribe('chat-deletions-' + scope,
-      [{ kinds: [5], since: Math.floor(Date.now() / 1000) - DELETION_LOOKBACK_S, limit: DELETION_LIMIT }],
-      (ev) => {
-        const targetId = (ev.tags || []).find((t) => t[0] === 'e')?.[1];
-        if (!targetId) return;
-        const target = this.messages.find((m) => m.id === targetId);
-        if (!target) { (this._pendingDeletes ||= new Map()).set(targetId, ev.pubkey); return; }
-        if (target.userId !== ev.pubkey && !['owner', 'admin', 'moderator'].includes(this.isRoleOf(serverId, ev.pubkey))) return;
-        this.deletedIds.add(targetId);
-        if (target) { this.messages = this.messages.filter((m) => m.id !== targetId); this._emit('messages', { list: this.messages }); }
-      });
+      [{ kinds: [5], since: this._historyStartSec - DELETION_LIVE_SLACK_S }],
+      (ev) => { if (this.deletions.claim(ev)) this.pruneDeleted(); });
   }
 
   async editMessage(id, content, { mentions = [] } = {}) {
@@ -291,16 +317,18 @@ export class Chat extends EventTarget {
     const { serverId } = this.getChannelContext();
     const chanHex = await hexChannelId(this.activeChannelId, serverId);
     if (this.activeScope !== scope) return false;
-    const oldest = this.messages.reduce((t, m) => Math.min(t, Math.floor(m.timestamp / 1000)), Math.floor(Date.now() / 1000));
-    const known = new Set(this.messages.map((m) => m.id));
+    const oldest = this.messages.reduce((t, m) => Math.min(t, Math.floor(m.timestamp / 1000)), this._cursorSec);
+    const known = new Set([...this.messages.map((m) => m.id), ...this._dropped]);
     const older = [];
     const subId = 'chat-older-' + scope;
     return new Promise((resolve) => {
-      const done = () => {
+      const done = async () => {
         this.pool.unsubscribe(subId);
+        await this._checkDeleted(older);
         if (this.activeScope !== scope) return resolve(false);
-        const fresh = older.filter((m) => !this.deletedIds.has(m.id));
-        if (!fresh.length) { this._setHistory({ olderLoading: false, complete: true }); return resolve(false); }
+        if (!older.length) { this._setHistory({ olderLoading: false, complete: true }); return resolve(false); }
+        const fresh = this._notePage(older, serverId);
+        if (!fresh.length) { this._setHistory({ olderLoading: false }); return resolve(this.loadOlder()); }
         const merged = applyEdits([...fresh, ...this.messages].sort((a, b) => a.timestamp - b.timestamp));
         this.messages = merged;
         this._setHistory({ olderLoading: false, olderLoaded: true });
@@ -399,11 +427,8 @@ export class Chat extends EventTarget {
     }
     if (this.messages.some((m) => m.userId === msg.userId && m.edited && (m.editOf === msg.id || (msg.edited && m.editOf === msg.editOf && m.editedAt >= msg.editedAt)))) return;
     if (msg.edited) this.messages = this.messages.filter((m) => !(m.userId === msg.userId && (m.id === msg.editOf || (m.editOf === msg.editOf && m.editedAt < msg.editedAt))));
-    const pendingBy = this._pendingDeletes?.get(msg.id);
-    if (pendingBy !== undefined) {
-      this._pendingDeletes.delete(msg.id);
-      if (pendingBy === msg.userId) { (this.deletedIds = this.deletedIds || new Set()).add(msg.id); return; }
-    }
+    if (this._isGone(msg, this.getChannelContext().serverId)) return;
+    if (!msg.send && msg.timestamp / 1000 < this._historyStartSec - DELETION_LIVE_SLACK_S) this._checkDeleted([msg]);
     let i = this.messages.length;
     while (i > 0 && this.messages[i - 1].timestamp > msg.timestamp) i--;
     this.messages = [...this.messages.slice(0, i), msg, ...this.messages.slice(i)];
