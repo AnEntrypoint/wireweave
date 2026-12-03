@@ -17,6 +17,7 @@
     "./voice-thread": "./src/modules/voice-thread.js",
     "./data": "./src/data.js",
     "./capabilities": "./src/capabilities/index.js",
+    "./terminal-filter": "./src/terminal-filter.js",
     "./policy": "./src/policy/index.js",
     "./frame": "./src/frame.js",
     "./chat": "./src/chat.js",
