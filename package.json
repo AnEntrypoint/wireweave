@@ -36,6 +36,7 @@
     "./feedback-tools": "./src/feedback-tools.js"
   },
   "scripts": {
+    "test": "node --test --test-force-exit",
     "site:build":"npx --yes flatspace@1.0.23 build"
   },
   "repository": {
