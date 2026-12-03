@@ -824,11 +824,11 @@ export class VoiceSession extends EventTarget {
   audioContext() { return this._ensureAudioCtx(); }
 
   playClip(buffer, gain) {
-    if (!this._may(this.auth.pubkey, 'voice-speak')) { this._emit('media-warning', { message: 'you do not have permission to play sounds in this channel' }); return false; }
-    return playClip(this, buffer, gain);
+    const ready = this.clipReadiness();
+    return ready.ok ? playClip(this, buffer, gain) : ready;
   }
 
-  clipReadiness() { return clipReadiness(this); }
+  clipReadiness() { return this._may(this.auth.pubkey, 'voice-speak') ? clipReadiness(this) : { ok: false, reason: 'permission' }; }
 
   clipsPlaying() { return this._clipBus ? this._clipBus.playing : 0; }
 

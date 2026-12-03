@@ -214,7 +214,7 @@ export const resolve = ({ events, server, now = Date.now(), verify }) => {
   resolveObjects(state, byNs, legacyRoles(byNs, state.owner));
   if (rules) {
     if (Array.isArray(rules.everyone)) state.roles.set(EVERYONE, { ...BUILTIN_ROLES.everyone, allow: cleanBits(rules.everyone).filter((b) => !b.startsWith('bridge-') && b !== 'publish-bridge-state') });
-    state.rules = { relays: (Array.isArray(rules.relays) ? rules.relays.filter((u) => typeof u === 'string' && u.startsWith('wss://')) : []).slice(0, 8), verification: Math.max(0, Math.min(4, Math.floor(Number(rules.verification) || 0))) };
+    state.rules = { relays: (Array.isArray(rules.relays) ? rules.relays.filter((u) => typeof u === 'string' && u.startsWith('wss://')) : []).slice(0, 8), verification: Math.max(0, Math.min(4, Math.floor(Number(rules.verification) || 0))), at: byNs.get('rules').get('').get(state.owner).event.created_at };
   }
   applyLimits(state);
   resolveModeration(state, byNs, now);

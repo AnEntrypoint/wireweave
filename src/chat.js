@@ -74,11 +74,27 @@ export class Chat extends EventTarget {
   }
 
   _isBlocked(serverId, pubkey, channelId = null, atSec = Math.floor(Date.now() / 1000)) {
-    if (this.bans && (this.bans.isBanned(serverId, pubkey) || this.bans.isTimedOut(serverId, pubkey))) return true;
-    const mutedAt = this.bans && channelId ? this.bans.mutedSince(serverId, channelId, pubkey) : null;
-    if (mutedAt !== null && atSec >= mutedAt) return true;
+    if (this.bans?.refuses(serverId, channelId, pubkey, 'send', atSec)) return true;
     if (this.mutes && this.mutes.isMuted(pubkey)) return true;
     return false;
+  }
+
+  _refuses(serverId, channelId, event) {
+    if (this._isBlocked(serverId, event.pubkey, channelId, event.created_at)) return true;
+    return (event.tags || []).some((t) => t[0] === 'imeta') && !!this.bans?.refuses(serverId, channelId, event.pubkey, 'upload', event.created_at);
+  }
+
+  pruneRefused() {
+    const { serverId, channelId } = this.getChannelContext();
+    if (!this.bans || !serverId || !channelId) return;
+    const next = this.messages.filter((m) => {
+      if (!m.userId || m.type === 'system') return true;
+      const at = Math.floor((m.editedAt || m.timestamp) / 1000);
+      return !this.bans.channelRefuses(serverId, channelId, m.userId, 'send', at) && !(m.media && this.bans.channelRefuses(serverId, channelId, m.userId, 'upload', at));
+    });
+    if (next.length === this.messages.length) return;
+    this.messages = next;
+    this._emit('messages', { list: next });
   }
 
   rateLimitRetryAfterMs() {
@@ -231,7 +247,7 @@ export class Chat extends EventTarget {
     this.pool.subscribe('chat-' + scope,
       [{ kinds: [42], '#e': [chanHex], limit: 50 }],
       (ev) => {
-        if (!((ev.tags || []).some(t => t[0] === 'e' && t[1] === chanHex) && !this._isBlocked(serverId, ev.pubkey, channelId, ev.created_at) && !this.deletedIds.has(ev.id))) return;
+        if (!((ev.tags || []).some(t => t[0] === 'e' && t[1] === chanHex) && !this._refuses(serverId, channelId, ev) && !this.deletedIds.has(ev.id))) return;
         const msg = this._eventToMsg(ev);
         if (this.deletions.covers(msg, serverId)) return;
         if (this.activeScope !== scope) return;
@@ -337,7 +353,7 @@ export class Chat extends EventTarget {
       };
       this.pool.subscribe(subId, [{ kinds: [42], '#e': [chanHex], until: oldest, limit: HISTORY_PAGE }],
         (ev) => {
-          if (known.has(ev.id) || !(ev.tags || []).some((t) => t[0] === 'e' && t[1] === chanHex) || this._isBlocked(serverId, ev.pubkey, this.activeChannelId, ev.created_at)) return;
+          if (known.has(ev.id) || !(ev.tags || []).some((t) => t[0] === 'e' && t[1] === chanHex) || this._refuses(serverId, this.activeChannelId, ev)) return;
           known.add(ev.id);
           older.push(this._eventToMsg(ev));
         },

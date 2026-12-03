@@ -93,6 +93,14 @@ export const createWireweave = ({
     getNick: (pk) => (account && servers ? account.nickFor(pk, servers.currentServerId || '') : ''),
     isServerDeleted: (sid) => !!servers && servers.isDeleted(sid)
   });
+  reactions.gate = (targetId, pubkey, atSec) => {
+    const { serverId, channelId } = chat.getChannelContext();
+    return !!channelId && chat.messages.some((m) => m.id === targetId) && bans.refuses(serverId, channelId, pubkey, 'react', atSec);
+  };
+  media.gate = (serverId, channelId) => !!serverId && ['send', 'upload'].some((bit) => bans.refuses(serverId, channelId, auth.pubkey, bit));
+  forum.gate = (serverId, channelId, pubkey, atSec) => bans.refuses(serverId, channelId, pubkey, 'send', atSec);
+  unread.gate = (serverId, channelId, event) => chat._refuses(serverId, channelId, event);
+  policy.addEventListener('updated', () => { chat.pruneRefused(); reactions.refresh(); forum.refresh(); });
   const remote = nip46 ? createRemoteSigner({ auth, nostrTools, nip46, storage }) : null;
   const account = createAccount({ relayPool: pool, auth, presence, mutes, bans, chat, nostrTools, storage, prefsIO });
   roles.addEventListener('updated', () => chat.pruneDeleted());

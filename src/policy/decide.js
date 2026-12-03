@@ -4,17 +4,32 @@ import { dtag } from '../dtag.js';
 
 const MUTED_BITS = ['send', 'react', 'upload', 'thread', 'voice-speak', 'cap-host:terminal', 'cap-host:forward'];
 
+const overrideLayers = (state, subject, channel) => {
+  if (!channel || subject === state.owner) return [];
+  const held = rolesOf(state, subject);
+  const bridge = held.some((r) => r.id === BRIDGE);
+  return [[EVERYONE], held.map((r) => r.id), [subject]]
+    .map((layer) => layer.map((who) => state.overrides.get(channel + ':' + who)).filter(Boolean).map((o) => (bridge ? { ...o, allow: [] } : o)));
+};
+
 const channelBits = (state, subject, channel) => {
   const bits = bitsOf(state, subject);
-  const held = rolesOf(state, subject);
-  if (!channel || subject === state.owner || held.some((r) => r.id === BRIDGE)) return bits;
-  const layers = [[EVERYONE], held.map((r) => r.id), [subject]];
-  for (const layer of layers) {
-    const found = layer.map((who) => state.overrides.get(channel + ':' + who)).filter(Boolean);
+  for (const found of overrideLayers(state, subject, channel)) {
     for (const o of found) for (const b of o.deny) bits.delete(b);
     for (const o of found) for (const b of o.allow) bits.add(b);
   }
   return bits;
+};
+
+export const deniedSince = ({ state, subject, permission, channel = null }) => {
+  if (!subject || channelBits(state, subject, channel).has(permission)) return null;
+  let since = bitsOf(state, subject).has(permission) ? null : state.rules.at || 0;
+  for (const found of overrideLayers(state, subject, channel)) {
+    const denying = found.filter((o) => o.deny.includes(permission));
+    if (denying.length) since = Math.max(...denying.map((o) => o.at));
+    if (found.some((o) => o.allow.includes(permission))) since = null;
+  }
+  return since ?? 0;
 };
 
 const no = (reason, until = null) => ({ allow: false, reason, until });

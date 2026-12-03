@@ -35,7 +35,7 @@ export function watchServer(chat, { serverId, channelIds, applyEdits, onChange }
     if (!channels.size) { settle(); return; }
     chat.pool.subscribe(subId, [{ kinds: [42], '#e': [...channels.keys()], limit: SEARCH_LIMIT }], (event) => {
       const root = (event.tags || []).find((t) => t[0] === 'e' && channels.has(t[1]));
-      if (!root || found.has(event.id) || chat._isBlocked(serverId, event.pubkey, channels.get(root[1]), event.created_at)) return;
+      if (!root || found.has(event.id) || chat._refuses(serverId, channels.get(root[1]), event)) return;
       found.set(event.id, { ...chat._eventToMsg(event), channelId: channels.get(root[1]) });
       if (!loading) watchDeletions();
       emit();

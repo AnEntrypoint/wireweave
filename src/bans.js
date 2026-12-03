@@ -1,6 +1,7 @@
 import { dtag, replaceableTs } from './dtag.js';
 import { createPolicyStore } from './policy/store.js';
 import { bitsOf, positionOf } from './policy/resolve.js';
+import { deniedSince } from './policy/decide.js';
 import { MODERATION } from './policy/bits.js';
 
 const AUDIT_LOG_MAX = 200;
@@ -69,6 +70,18 @@ export class Bans extends EventTarget {
 
   can(serverId, pubkey, permission, channelId = null) {
     return !serverId || this.policy.decide(serverId, pubkey, permission, { channel: channelId }).allow;
+  }
+
+  refuses(serverId, channelId, pubkey, permission, atSec = nowSec()) {
+    if (!serverId) return false;
+    return this.isBanned(serverId, pubkey) || this.isTimedOut(serverId, pubkey) || this.channelRefuses(serverId, channelId, pubkey, permission, atSec);
+  }
+
+  channelRefuses(serverId, channelId, pubkey, permission, atSec = nowSec()) {
+    const mutedAt = channelId ? this.mutedSince(serverId, channelId, pubkey) : null;
+    if (mutedAt !== null && atSec >= mutedAt) return true;
+    const since = deniedSince({ state: this.policy.state(serverId), subject: pubkey, permission, channel: channelId });
+    return since !== null && atSec >= since;
   }
 
   sendRefusal(serverId, channelId, pubkey) {

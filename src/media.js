@@ -37,6 +37,11 @@ export class Media {
   constructor({ relayPool, auth, servers = BLOSSOM_SERVERS }) {
     if (!relayPool || !auth) throw new Error('Media: deps required');
     this.pool = relayPool; this.auth = auth; this.servers = servers;
+    this.gate = null;
+  }
+
+  _assertMayPost(serverId, channelId) {
+    if (this.gate?.(serverId, channelId)) throw new Error('you do not have permission to upload files in this channel');
   }
 
   async _genAuth(file) {
@@ -149,6 +154,7 @@ export class Media {
 
   async sendMedia(file, { channelId, serverId, onProgress = null, signal = null }) {
     if (file.size > MAX_UPLOAD_BYTES) throw new Error('file is ' + mb(file.size) + ' MB — the limit is ' + mb(MAX_UPLOAD_BYTES) + ' MB');
+    this._assertMayPost(serverId, channelId);
     const chanHex = await hexChannelId(channelId, serverId);
     const result = await this.upload(file, { onProgress, signal });
     if (signal && signal.aborted) throw cancelled();
@@ -165,6 +171,7 @@ export class Media {
   async sendAudioClip(file, { channelId, serverId, durationMs, speaker, seq }) {
     if (!String(file.type || '').startsWith('audio/')) throw new Error('sendAudioClip needs an audio file');
     if (file.size > MAX_UPLOAD_BYTES) throw new Error('clip is ' + mb(file.size) + ' MB — the limit is ' + mb(MAX_UPLOAD_BYTES) + ' MB');
+    this._assertMayPost(serverId, channelId);
     const channelHex = await hexChannelId(channelId, serverId);
     const result = await this.upload(file);
     const signed = await this.auth.sign({

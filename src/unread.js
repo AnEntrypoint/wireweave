@@ -264,6 +264,7 @@ export class Unread extends EventTarget {
     if ((event.created_at || 0) <= (this.lastRead[this._lk(channelId)] || 0)) return;
     if (event.pubkey === this.auth.pubkey || tags.some((t) => t[0] === 'edit')) return;
     if (this._counted.has(event.id)) return;
+    if (this.gate?.(this.serverId, channelId, event)) return;
     this._counted.add(event.id);
     this.counts[channelId] = (this.counts[channelId] || 0) + 1;
     if (this.pingTest && this.pingTest(event, { channelId, serverId: this.serverId })) {

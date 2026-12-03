@@ -14,6 +14,22 @@ export class Forum extends EventTarget {
     this.scopes = new Map();
     this.activeChannelId = null;
     this.activePostId = null;
+    this.gate = null;
+  }
+
+  _assertMayPost(serverId, channelId) {
+    if (this.gate?.(serverId, channelId, this.auth.pubkey)) throw new Error('you do not have permission to post in this channel');
+  }
+
+  _shown(channelId, author, ms) {
+    const addr = this.scopes.get(channelId)?.addr;
+    const serverId = addr ? addr.slice(FORUM_TAG_PREFIX.length, -(channelId.length + 1)) : '';
+    return !serverId || !this.gate?.(serverId, channelId, author, Math.floor(ms / 1000));
+  }
+
+  refresh() {
+    if (this.activeChannelId) this._emitList(this.activeChannelId);
+    if (this.activePostId) this._emit('replies', { postId: this.activePostId, replies: this.repliesFor(this.activePostId) });
   }
 
   async _scope(channelId, serverId) {
@@ -33,6 +49,7 @@ export class Forum extends EventTarget {
     if (!this.auth.isLoggedIn()) throw new Error('Not logged in');
     const trimmedTitle = (title || '').trim();
     if (!trimmedTitle) throw new Error('Post title cannot be empty');
+    this._assertMayPost(serverId, channelId);
     const scope = await this._scope(channelId, serverId);
     const signed = await this.auth.sign({
       kind: 11, created_at: Math.floor(Date.now() / 1000),
@@ -48,6 +65,8 @@ export class Forum extends EventTarget {
     if (!this.auth.isLoggedIn()) throw new Error('Not logged in');
     const trimmed = (content || '').trim();
     if (!trimmed) throw new Error('Reply cannot be empty');
+    const scope = this.scopes.get(this.activeChannelId);
+    if (scope) this._assertMayPost(scope.addr.slice(FORUM_TAG_PREFIX.length, -(this.activeChannelId.length + 1)), this.activeChannelId);
     const signed = await this.auth.sign({
       kind: 1111, created_at: Math.floor(Date.now() / 1000),
       tags: [
@@ -65,11 +84,14 @@ export class Forum extends EventTarget {
     const m = this.posts.get(channelId);
     if (!m) return [];
     return Array.from(m.values())
+      .filter((p) => this._shown(channelId, p.author, p.time))
       .map((p) => ({ ...p, replyCount: (this.replies.get(p.id) || []).length }))
       .sort((a, b) => b.time - a.time);
   }
 
-  repliesFor(postId) { return (this.replies.get(postId) || []).slice().sort((a, b) => a.timestamp - b.timestamp); }
+  repliesFor(postId) {
+    return (this.replies.get(postId) || []).filter((r) => this._shown(this.activeChannelId, r.author, r.timestamp)).sort((a, b) => a.timestamp - b.timestamp);
+  }
 
   async loadChannel(channelId, serverId) {
     if (this.activeScopeKey) this.pool.unsubscribe('forum-' + this.activeScopeKey);

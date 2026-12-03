@@ -8,6 +8,7 @@ export const BITS = Object.freeze([
 ]);
 
 export const BRIDGE_BITS = Object.freeze(['publish-bridge-state', 'bridge-channels', 'bridge-delete', 'bridge-flag']);
+const BRIDGE_ROLE_BITS = ['publish-bridge-state', 'bridge-delete', 'bridge-flag', 'voice-join', 'voice-speak'];
 const HUMAN_BITS = BITS.filter((b) => !BRIDGE_BITS.includes(b));
 
 const EVERYONE_BITS = ['view', 'send', 'react', 'upload', 'thread', 'invite', 'voice-join', 'voice-speak', 'voice-video', 'screen-share', 'page-share', 'cap-view:terminal', 'cap-view:forward'];
@@ -20,7 +21,7 @@ export const BRIDGE = 'bridge';
 
 export const BUILTIN_ROLES = Object.freeze({
   everyone: Object.freeze({ id: EVERYONE, name: 'Everyone', position: 0, allow: EVERYONE_BITS }),
-  bridge: Object.freeze({ id: BRIDGE, name: 'Bridge', position: 1, allow: BRIDGE_BITS }),
+  bridge: Object.freeze({ id: BRIDGE, name: 'Bridge', position: 1, allow: BRIDGE_ROLE_BITS }),
   editor: Object.freeze({ id: 'editor', name: 'Editor', position: 400, allow: EDITOR_BITS }),
   moderator: Object.freeze({ id: 'moderator', name: 'Moderator', position: 600, allow: MODERATOR_BITS }),
   admin: Object.freeze({ id: 'admin', name: 'Admin', position: 800, allow: HUMAN_BITS })

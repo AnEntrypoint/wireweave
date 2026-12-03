@@ -9,11 +9,13 @@ export class Reactions extends EventTarget {
     if (!relayPool || !auth) throw new Error('Reactions: relayPool + auth required');
     this.pool = relayPool; this.auth = auth;
     this.byTarget = new Map();
+    this.gate = null;
   }
 
   async react(targetEventId, targetAuthorPubkey, content = '+') {
     if (!this.auth.isLoggedIn()) throw new Error('Not logged in');
     if (!targetEventId) throw new Error('targetEventId required');
+    if (this.gate?.(targetEventId, this.auth.pubkey)) throw new Error('you do not have permission to react in this channel');
     const tags = [['e', targetEventId], ['k', '42']];
     if (targetAuthorPubkey) tags.push(['p', targetAuthorPubkey]);
     const signed = await this.auth.sign({ kind: 7, created_at: Math.floor(Date.now() / 1000), tags, content });
@@ -38,14 +40,15 @@ export class Reactions extends EventTarget {
     if (!m) return [];
     const counts = new Map();
     const users = new Map();
-    for (const [pubkey, { content }] of m) {
+    for (const [pubkey, { content, created_at }] of m) {
+      if (this.gate?.(targetEventId, pubkey, created_at)) continue;
       counts.set(content, (counts.get(content) || 0) + 1);
       if (!users.has(content)) users.set(content, []);
       users.get(content).push(pubkey);
     }
     return Array.from(counts.entries()).map(([content, count]) => ({
       content, count, users: users.get(content),
-      mine: m.get(this.auth.pubkey)?.content === content
+      mine: users.get(content).includes(this.auth.pubkey)
     }));
   }
 
@@ -79,6 +82,8 @@ export class Reactions extends EventTarget {
     m.set(event.pubkey, { content: event.content || '+', id: event.id, created_at: event.created_at });
     this._emitFor(targetId);
   }
+
+  refresh() { if (this.byTarget.size) this.dispatchEvent(new CustomEvent('updated', { detail: { targetId: null } })); }
 
   _emitFor(targetId) {
     this.dispatchEvent(new CustomEvent('updated', { detail: { targetId, reactions: this.getFor(targetId) } }));
