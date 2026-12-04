@@ -3,6 +3,7 @@ import { createPolicyStore } from './policy/store.js';
 import { bitsOf, positionOf } from './policy/resolve.js';
 import { deniedSince, lineOf, admissionTag } from './policy/decide.js';
 import { MODERATION } from './policy/bits.js';
+import { slowmodeOf, slowmodeFor, slowmodeHidden } from './policy/slowmode.js';
 
 const AUDIT_LOG_MAX = 200;
 const KICK_HOLD_S = 10;
@@ -87,6 +88,11 @@ export class Bans extends EventTarget {
     const since = deniedSince({ state: this.policy.state(serverId), subject: pubkey, permission, channel: channelId });
     return since !== null && atSec >= since;
   }
+
+  slowmodeSet(serverId, channelId) { return serverId ? slowmodeOf(this.policy.state(serverId), channelId)?.seconds || 0 : 0; }
+  slowmodeSince(serverId, channelId) { return serverId ? slowmodeOf(this.policy.state(serverId), channelId)?.since || 0 : 0; }
+  slowmodeFor(serverId, channelId, pubkey) { return serverId ? slowmodeFor(this.policy.state(serverId), pubkey, channelId) : 0; }
+  tooSoon(serverId, channelId, messages) { return slowmodeHidden(this.policy.state(serverId), channelId, messages); }
 
   sendRefusal(serverId, channelId, pubkey) {
     const verdict = this.policy.decide(serverId, pubkey, 'send', { channel: channelId });

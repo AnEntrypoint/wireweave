@@ -132,16 +132,32 @@ export class Invites {
     await this._admitting(serverId, joiner, { admitted });
   }
 
-  async setScreening(serverId, on) {
-    if (this.auth.pubkey !== ownerOf(serverId)) throw new Error('only the owner changes who may join');
+  // Rules are one replaceable event: every change carries the rest forward, and each setting keeps the date it began.
+  async _setRules(serverId, change) {
+    if (this.auth.pubkey !== ownerOf(serverId)) throw new Error('only the owner changes the server rules');
     const { policy } = await this._screen(serverId);
     const d = dtag('rules', serverId);
     const last = policy.filter((e) => e.pubkey === this.auth.pubkey && dOf(e) === d).sort((a, b) => b.created_at - a.created_at)[0];
-    const { screening, ...rest } = last ? bodyOf(last) : {};
-    const body = on ? { ...rest, screening: screening || { since: Math.floor(Date.now() / 1000) } } : rest;
+    const was = last ? bodyOf(last) : {};
+    const kept = Array.isArray(was.everyone) ? { everyoneSince: was.everyoneSince || last.created_at } : {};
+    const body = change({ ...was, ...kept }, Math.floor(Date.now() / 1000));
     const signed = await this.auth.sign({ kind: POLICY_KIND, created_at: replaceableTs(), tags: [['d', d], ['s', serverId]], content: JSON.stringify(body) });
     if (!await this.pool.publishAndWait(signed)) throw new Error('no relay accepted it');
     this.policy.ingest(serverId, signed);
+  }
+
+  setScreening(serverId, on) {
+    return this._setRules(serverId, ({ screening, ...rest }, now) => (on ? { ...rest, screening: screening || { since: now } } : rest));
+  }
+
+  setSlowmode(serverId, channelId, seconds) {
+    return this._setRules(serverId, (rules, now) => {
+      const slowmode = { ...rules.slowmode };
+      const slowmodeSince = { ...rules.slowmodeSince };
+      if (seconds > 0) { slowmodeSince[channelId] = slowmode[channelId] ? slowmodeSince[channelId] || now : now; slowmode[channelId] = seconds; }
+      else { delete slowmode[channelId]; delete slowmodeSince[channelId]; }
+      return { ...rules, slowmode, slowmodeSince };
+    });
   }
 
   requestFilters(serverIds) { return [{ kinds: [POLICY_KIND], '#t': serverIds.map(tagOf), limit: LIMIT }]; }
