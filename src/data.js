@@ -153,7 +153,7 @@ export class DataSession extends EventTarget {
   async _publishPresence(action) {
     if (!this.auth.isLoggedIn() || !this.roomId) return;
     const signed = await this.auth.sign({
-      kind: 30078, created_at: replaceableTs(),
+      kind: 30078, created_at: replaceableTs('wireweave-data:' + this.roomId),
       tags: [['d', 'wireweave-data:' + this.roomId], ['action', action], ['room', this.room], ['ns', this.namespace]],
       content: JSON.stringify({ action, name: this.displayName, room: this.room, ts: Date.now() })
     });
@@ -336,7 +336,7 @@ export class DataSession extends EventTarget {
     if (!this.auth.pubkey || !this.roomId) return;
     const d = 'wireweave-data-rtc:' + this.roomId + ':' + this.auth.pubkey + ':' + toPubkey + ':' + type + ':' + (type === 'ice' ? Date.now() : 'sdp');
     const signed = await this.auth.sign({
-      kind: 30078, created_at: replaceableTs(),
+      kind: 30078, created_at: replaceableTs(d),
       tags: [['d', d], ['p', toPubkey], ['r', this.roomId]],
       content: JSON.stringify({ type, data })
     });

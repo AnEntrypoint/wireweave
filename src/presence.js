@@ -22,7 +22,7 @@ export class Presence extends EventTarget {
   async set(status, custom = '', { until = 0 } = {}) {
     if (!PRESENCE_STATUSES.includes(status)) throw new Error('Presence: unknown status');
     const text = String(custom || '').trim().slice(0, CUSTOM_CAP);
-    const signed = await this.auth.sign({ kind: 30078, created_at: replaceableTs(), tags: [['d', dtag('presence', 'status')]], content: JSON.stringify(until ? { status, custom: text, until } : { status, custom: text }) });
+    const signed = await this.auth.sign({ kind: 30078, created_at: replaceableTs(dtag('presence', 'status')), tags: [['d', dtag('presence', 'status')]], content: JSON.stringify(until ? { status, custom: text, until } : { status, custom: text }) });
     this.pool.publish(signed);
     this._store(this.auth.pubkey, status, text, signed.created_at, until);
     return { status, custom: text };

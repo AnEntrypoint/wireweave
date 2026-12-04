@@ -1,4 +1,4 @@
-import { replaceableTs } from './dtag.js';
+import { replaceableTs, replaceableLead } from './dtag.js';
 import { readLinkStats } from './voice-stats.js';
 import { qualityDtag, normalizeQuality, buildQualityContent, mayChangeQuality, resolveHubConfig, mungeRemoteOpus } from './voice-quality.js';
 import { VOICE_SETTINGS, BY_KEY, voiceDefaults, clampSetting, opusFmtp, RENEGOTIATE_KEYS, HUB_KEYS, VIDEO_WANTS } from './voice-settings.js';
@@ -26,6 +26,7 @@ const hasTurnServer = () => ICE_SERVERS.some(s => (Array.isArray(s.urls) ? s.url
 const PRESENCE_LIVE_MS = 30000;
 const HUB_DISCONNECT_MS = 3000;
 const SPEAKING_PRESENCE_MS = 1500;
+const PRESENCE_LEAD_S = 2;
 const HUB_ROUTE_TIMEOUT_MS = 10000;
 const HUB_PING_MS = 1000;
 const HUB_WATCH_MS = 500;
@@ -847,14 +848,22 @@ export class VoiceSession extends EventTarget {
 
   async _publishPresence(action) {
     if (!this.auth.isLoggedIn() || !this.roomId) return;
+    const address = 'zellous-voice:' + this.roomId;
+    // Changes that come faster than one a second are carried by one later event, which says how things stand then.
+    clearTimeout(this._leadTimer);
+    const lead = replaceableLead(address);
+    if (action !== 'join' && action !== 'leave' && lead > PRESENCE_LEAD_S) {
+      this._leadTimer = setTimeout(() => { if (this.roomId) this._publishPresence(action).catch(() => {}); }, (lead - PRESENCE_LEAD_S) * 1000);
+      return;
+    }
     const isHb = action === 'heartbeat';
     const capScores = isHb ? this._capScores() : {};
     const reflexive = isHb ? this._reflexiveAddrs() : [];
     const uplinkKbps = this._estimateUplinkKbps();
     const uplinkClass = this._sfuUplinkClass();
     const signed = await this.auth.sign({
-      kind: 30078, created_at: replaceableTs(),
-      tags: [['d', 'zellous-voice:' + this.roomId], ['action', action], ['channel', this.channelName], ['server', this.serverId], ['s', this.serverId]],
+      kind: 30078, created_at: replaceableTs(address),
+      tags: [['d', address], ['action', action], ['channel', this.channelName], ['server', this.serverId], ['s', this.serverId]],
       content: JSON.stringify({ action, name: this.displayName, channel: this.channelName, muted: !!this.userMuted, ts: Date.now(), since: this._joinTs, capScores, reflexive, uplinkKbps, uplinkClass, hub: this._sfuOwnClaim(), ...(this._isHub() ? { hubQuality: this._hubConfig() } : {}), ...(this.stableRelay ? { stableRelay: true } : {}), ...(this.bridge ? { bridge: true } : {}), ...(this._localSpeaking ? { speaking: true } : {}) })
     });
     this.pool.publish(signed);
@@ -952,7 +961,7 @@ export class VoiceSession extends EventTarget {
     const reborn = !!prev && data.action !== 'leave' && ((data.action === 'join' && (data.ts || 0) > prev.ts) || (!!since && !!prev.since && since > prev.since));
     if (data.action === 'leave') { this.sfu.seen.delete(event.pubkey); this.sfu.suspect.delete(event.pubkey); }
     else this.sfu.seen.set(event.pubkey, { at: Date.now() - Math.min(Math.max(0, Date.now() - (data.ts || 0)), PRESENCE_LIVE_MS), claim: data.hub || null, cls: typeof data.uplinkClass === 'number' ? data.uplinkClass : 0, stable: data.stableRelay === true, bridge: data.bridge === true, quality: data.hubQuality && typeof data.hubQuality.bitrateKbps === 'number' ? { bitrateKbps: data.hubQuality.bitrateKbps, stereo: data.hubQuality.stereo !== false, fec: data.hubQuality.fec !== false, source: data.hubQuality.source === 'admin' ? 'admin' : 'hub' } : null, ts: data.ts || 0, since: since || (prev ? prev.since : 0), joinTs: data.action === 'join' ? (data.ts || 0) : reborn ? since : (prev ? prev.joinTs : 0) });
-    if (reborn) this._sfuReborn(event.pubkey);
+    if (reborn) this._sfuReborn(event.pubkey, since);
     this._noteRoomQuality();
     if (data.capScores || data.uplinkKbps != null) {
       if (!this.sfu.capacityMatrix) this.sfu.capacityMatrix = new Map();
@@ -1248,6 +1257,7 @@ export class VoiceSession extends EventTarget {
       this._maybeConnect(from, data.type === 'offer');
     }
     const peer = this.peers.get(from); if (!peer) return;
+    if (typeof data.since === 'number') peer.since = Math.max(peer.since || 0, data.since);
     const pc = peer.pc; const fsmActor = peer.fsm;
     const addCands = (cands) => cands.forEach(c => pc.addIceCandidate(new RTCIceCandidate(c)).catch((e) => this._dbg('ice-add-fail', { peer: from.slice(0, 6), err: String(e && e.message).slice(0, 80) })));
     const drainBuf = () => { addCands(peer.bufferedCandidates); peer.bufferedCandidates = []; };
@@ -1297,7 +1307,7 @@ export class VoiceSession extends EventTarget {
     if (!this.auth.pubkey || !this.roomId) return;
     this._dbg('pub', { peer: toPubkey.slice(0, 6), type, n: Array.isArray(data) ? data.length : 1 });
     const d = 'zellous-rtc:' + this.roomId + ':' + this.auth.pubkey + ':' + toPubkey + ':' + type + ':' + (type === 'ice' ? Date.now() : type === 'relay' ? data.streamId : 'sdp');
-    const signed = await this.auth.sign({ kind: 30078, created_at: replaceableTs(), tags: [['d', d], ['p', toPubkey], ['r', this.roomId]], content: JSON.stringify({ type, data }) });
+    const signed = await this.auth.sign({ kind: 30078, created_at: replaceableTs(d), tags: [['d', d], ['p', toPubkey], ['r', this.roomId]], content: JSON.stringify({ type, data, since: this._joinTs }) });
     this.pool.publish(signed);
   }
 
@@ -1552,10 +1562,12 @@ export class VoiceSession extends EventTarget {
     return buildLiveSet({ now: Date.now(), selfPk: this.auth.pubkey, selfClaim: this._sfuOwnClaim(), selfClass: this.sfu.myClass, selfStable: this.stableRelay, selfJoinTs: this._joinTs, seen: this.sfu.seen, hub: this.sfu.hub, suspect: this.sfu.suspect, peerOf: (pk) => this.peers.get(pk) });
   }
 
-  _sfuReborn(pk) {
+  // Signals can arrive ahead of the presence that announces a restart: a connection already built with the
+  // new session is the one to keep.
+  _sfuReborn(pk, since = 0) {
     this.sfu.suspect.delete(pk);
     const stale = this.peers.get(pk);
-    if (!stale) return;
+    if (!stale || (since && stale.since >= since)) return;
     const wasHub = this.sfu.hub === pk;
     this._dbg('reborn', { peer: pk.slice(0, 6), wasHub });
     if (wasHub) {

@@ -786,7 +786,7 @@ export class RelayPool extends EventTarget {
       if (this._closed || !this.connectedCount()) return;
       for (const event of this.outbox.events()) {
         const rec = this._pubs.get(event.id);
-        if (this._pendingIds.has(event.id) || (rec && rec.state === 'pending')) continue;
+        if (this.pending.some((e) => e.event?.id === event.id && !e.sentTo?.size) || (rec && rec.state === 'pending')) continue;
         this.publish(event);
       }
     }, OUTBOX_FLUSH_DELAY_MS);
@@ -840,7 +840,7 @@ export class RelayPool extends EventTarget {
         if (relay.ws?.readyState === 1) { anyOpen = true; this._drainPending(url, relay.ws); }
       }
 
-      if (this.pending.length > 0 && (anyOpen || this.budget.retryAfterMs() > 0)) this._scheduleBudgetDrain();
+      if (!anyOpen && this.pending.length > 0 && this.budget.retryAfterMs() > 0) this._scheduleBudgetDrain();
     }, delay);
   }
 
@@ -850,12 +850,25 @@ export class RelayPool extends EventTarget {
       if (existing) { for (const url of sentTo) existing.sentTo.add(url); }
       return;
     }
+    this._dropSuperseded(event);
     if (event?.id) this._pendingIds.add(event.id);
     this.pending.push({ event, sentTo, ts: Date.now() });
     while (this.pending.length > PENDING_MAX) {
       const dropped = this.pending.shift();
       if (dropped.event?.id) this._pendingIds.delete(dropped.event.id);
     }
+  }
+
+  // A relay that opens later needs only the newest version of a replaceable event, not every one waiting for it.
+  _dropSuperseded(event) {
+    if (!(event?.kind >= 30000 && event.kind < 40000)) return;
+    const address = (e) => e.kind + ':' + e.pubkey + ':' + (e.tags?.find((t) => t[0] === 'd')?.[1] || '');
+    const mine = address(event);
+    this.pending = this.pending.filter((entry) => {
+      const older = entry.event?.kind === event.kind && address(entry.event) === mine && entry.event.created_at < event.created_at;
+      if (older) this._pendingIds.delete(entry.event.id);
+      return !older;
+    });
   }
 
   publishAndWait(event, { timeoutMs = 8000 } = {}) {
@@ -895,18 +908,11 @@ export class RelayPool extends EventTarget {
         this._track(entry.event, [url]);
       }
     }
+    // An event waits until every relay in the set has had it, not only those open right now, or until it is stale.
     this.pending = this.pending.filter((entry) => {
-      let anyConnected = false;
-      let allKnownSent = true;
-      for (const [u, r] of this.relays) {
-        if (r.ws?.readyState === 1) {
-          anyConnected = true;
-          if (!entry.sentTo?.has(u)) { allKnownSent = false; break; }
-        }
-      }
-      if (!anyConnected) allKnownSent = false;
-      if (allKnownSent && entry.event?.id) this._pendingIds.delete(entry.event.id);
-      return !allKnownSent;
+      const everyRelay = this.relays.size > 0 && [...this.relays.keys()].every((u) => entry.sentTo?.has(u));
+      if (everyRelay && entry.event?.id) this._pendingIds.delete(entry.event.id);
+      return !everyRelay;
     });
   }
 

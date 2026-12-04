@@ -15,8 +15,16 @@ export const parseDtag = (s) => {
   return { ns, parts };
 };
 
-let lastReplaceableTs = 0;
-export const replaceableTs = () => {
-  lastReplaceableTs = Math.max(Math.floor(Date.now() / 1000), lastReplaceableTs + 1);
-  return lastReplaceableTs;
+// A newer version of one address needs a later second than the last. Addresses do not push each other:
+// one shared counter let a burst of signals date a presence event half a minute ahead, which relays then
+// held against the same person after a reload.
+const STAMPS_KEPT = 2000;
+const stamps = new Map();
+export const replaceableTs = (address = '') => {
+  const ts = Math.max(Math.floor(Date.now() / 1000), (stamps.get(address) || 0) + 1);
+  stamps.delete(address);
+  stamps.set(address, ts);
+  if (stamps.size > STAMPS_KEPT) stamps.delete(stamps.keys().next().value);
+  return ts;
 };
+export const replaceableLead = (address = '') => Math.max(0, (stamps.get(address) || 0) + 1 - Math.floor(Date.now() / 1000));

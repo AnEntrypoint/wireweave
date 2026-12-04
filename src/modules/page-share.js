@@ -44,7 +44,7 @@ export const createPageShare = ({ relayPool, auth }) => {
 
   const send = async (serverId, channelId, url) => {
     if (!auth.isLoggedIn()) throw new Error('Sign in first');
-    const signed = await auth.sign({ kind: PAGE_SHARE_KIND, created_at: replaceableTs(), tags: [['d', dtag('pageshare', serverId, channelId)]], content: JSON.stringify({ url }) });
+    const signed = await auth.sign({ kind: PAGE_SHARE_KIND, created_at: replaceableTs(dtag('pageshare', serverId, channelId)), tags: [['d', dtag('pageshare', serverId, channelId)]], content: JSON.stringify({ url }) });
     relayPool.publish(signed);
     ingest(serverId, channelId, signed);
     return signed;

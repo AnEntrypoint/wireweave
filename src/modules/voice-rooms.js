@@ -172,7 +172,7 @@ export const createVoiceRooms = ({ relayPool, auth, roles = null, policy = roles
 
   const publish = async (d, content, extraTags = []) => {
     if (!auth.isLoggedIn()) throw new Error('Sign in first');
-    const signed = await auth.sign({ kind: VOICE_ROOMS_KIND, created_at: replaceableTs(), tags: [['d', d], ...extraTags], content: typeof content === 'string' ? content : JSON.stringify(content) });
+    const signed = await auth.sign({ kind: VOICE_ROOMS_KIND, created_at: replaceableTs(d), tags: [['d', d], ...extraTags], content: typeof content === 'string' ? content : JSON.stringify(content) });
     relayPool.publish(signed);
     onEvent(signed);
     return signed;
