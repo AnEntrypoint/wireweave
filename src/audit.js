@@ -14,8 +14,12 @@ export const AUDIT_TYPES = Object.freeze({
   'voice-disconnect': 'kick', 'voice-moderate': 'voice-moderate', nickname: 'nicknames', role: 'manage-roles', 'role-deleted': 'manage-roles',
   'member-roles': 'manage-roles', 'channel-permissions': 'manage-roles', rules: 'owner', admit: 'admit', refuse: 'admit',
   'message-deleted': 'manage-messages', 'file-removed': 'manage-messages', 'report-resolved': 'manage-messages', 'bot-granted': 'cap-host:bot', 'bot-revoked': 'cap-host:bot',
-  'bot-started': 'bot', 'bot-stopped': 'bot', 'bot-refused': 'bot', 'bot-limited': 'bot'
+  'bot-started': 'bot', 'bot-stopped': 'bot', 'bot-refused': 'bot', 'bot-limited': 'bot',
+  'store-granted': 'cap-host:store', 'store-revoked': 'cap-host:store', 'store-started': 'store', 'store-deposit': 'store', 'store-delete': 'store', 'store-refused': 'store'
 });
+const STORE_ENTRIES_MAX = 40;
+const storeEntries = (list) => (Array.isArray(list) ? list.slice(0, STORE_ENTRIES_MAX).filter((e) => HEX64.test(e?.sha256 || '') && Number.isInteger(e.size) && e.size >= 0)
+  .map((e) => ({ sha256: e.sha256, size: e.size, ...(HEX64.test(e.subject || '') ? { subject: e.subject } : {}) })) : []);
 export const BOT_ENTRIES_PER_MINUTE = 6;
 const FIELDS = ['subject', 'channel', 'minutes', 'detail'];
 
@@ -106,7 +110,15 @@ export class Audit extends EventTarget {
         entries.push({ id: event.id, by: event.pubkey, host: false, bot: true, at: event.created_at, type: body.type, standing: 'holds', ...(Number.isInteger(body.count) && body.count >= 0 ? { count: body.count } : {}) });
         continue;
       }
-      if (state.bots.has(event.pubkey)) { unreadable++; continue; }
+      // The same for a file store: hashes, sizes, who deposited and how many were refused, nothing else.
+      if (AUDIT_TYPES[body.type] === 'store') {
+        if (!state.stores.has(event.pubkey)) { unreadable++; continue; }
+        const recent = entries.filter((e) => e.by === event.pubkey && Math.abs(e.at - event.created_at) < 60).length;
+        if (recent >= BOT_ENTRIES_PER_MINUTE) continue;
+        entries.push({ id: event.id, by: event.pubkey, host: false, store: true, at: event.created_at, type: body.type, standing: 'holds', files: storeEntries(body.entries), ...(Number.isInteger(body.count) && body.count >= 0 ? { count: body.count } : {}) });
+        continue;
+      }
+      if (state.bots.has(event.pubkey) || state.stores.has(event.pubkey)) { unreadable++; continue; }
       const sharer = sessions.get(event.pubkey);
       const bit = AUDIT_TYPES[body.type];
       const holds = event.pubkey === state.owner || (bit !== 'owner' && bit && !state.banned.has(event.pubkey) && bitsOf(state, event.pubkey).has(bit));

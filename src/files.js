@@ -10,6 +10,7 @@ export const MAX_FILE_BYTES = 20 * 1024 * 1024;
 const NAME_CAP = 200;
 const FOLDER_CAP = 200;
 const MAX_URLS = 5;
+const MAX_STORES = 4;
 const MAX_VERSIONS = 50;
 const PAGE = 500;
 const HEX32 = /^[0-9a-f]{32}$/;
@@ -39,13 +40,15 @@ const tagOf = (event, name) => (event?.tags || []).find((t) => t[0] === name)?.[
 const json = (value) => { try { const v = JSON.parse(value); return v && typeof v === 'object' ? v : null; } catch { return null; } };
 export const isPublicAddress = (url) => /^https:\/\//.test(url);
 const listable = (url, addressOk) => typeof url === 'string' && url.length < 2000 && !/\s/.test(url) && addressOk(url);
+const keptBy = (stores) => (Array.isArray(stores) ? [...new Set(stores.filter((key) => HEX64.test(key)))].slice(0, MAX_STORES) : []);
 
-export const fileTemplate = async ({ server, channel, id, name, folder = '', size, type = '', sha256, urls, replaces = null, addressOk = isPublicAddress }) => {
+export const fileTemplate = async ({ server, channel, id, name, folder = '', size, type = '', sha256, urls, replaces = null, stores = [], addressOk = isPublicAddress }) => {
   if (!HEX32.test(id) || !HEX64.test(sha256) || !Number.isInteger(size) || size < 0 || size > MAX_FILE_BYTES) throw new Error('files: not a file that can be listed');
   const kept = (urls || []).filter((url) => listable(url, addressOk)).slice(0, MAX_URLS);
-  if (!kept.length) throw new Error('files: no address the file can be fetched from');
+  const held = keptBy(stores);
+  if (!kept.length && !held.length) throw new Error('files: no address the file can be fetched from');
   const d = dtag('file', server, id);
-  return { kind: FILE_KIND, created_at: replaceableTs(d), tags: [['d', d], ['s', server], ['t', await filesTag(server, channel)]], content: JSON.stringify({ v: 1, channel, name: cleanName(name), folder: cleanFolder(folder), size, type: String(type).slice(0, 100), sha256, urls: kept, ...(replaces ? { replaces } : {}) }) };
+  return { kind: FILE_KIND, created_at: replaceableTs(d), tags: [['d', d], ['s', server], ['t', await filesTag(server, channel)]], content: JSON.stringify({ v: 1, channel, name: cleanName(name), folder: cleanFolder(folder), size, type: String(type).slice(0, 100), sha256, urls: kept, ...(held.length ? { stores: held } : {}), ...(replaces ? { replaces } : {}) }) };
 };
 
 export const removeTemplate = async ({ server, channel, id, author }) => {
@@ -78,12 +81,13 @@ export const readFiles = async ({ events, server, channel, verify, refused, mayR
     const id = idOf(event, 'file', server);
     if (!id || !HEX32.test(id) || !HEX64.test(body.sha256 || '') || !Number.isInteger(body.size) || body.size < 0 || body.size > MAX_FILE_BYTES) continue;
     const urls = Array.isArray(body.urls) ? body.urls.filter((url) => listable(url, addressOk)).slice(0, MAX_URLS) : [];
-    if (!urls.length || refused(event)) continue;
+    const stores = keptBy(body.stores);
+    if ((!urls.length && !stores.length) || refused(event)) continue;
     if (goodAsOf !== null && event.created_at > goodAsOf && !isStaff(event.pubkey)) continue;
     const key = event.pubkey + ':' + id;
     const held = records.get(key);
     if (held && !newer(event, held.event)) continue;
-    records.set(key, { event, key, id, author: event.pubkey, at: event.created_at, name: cleanName(body.name), folder: cleanFolder(body.folder), size: body.size, type: String(body.type || '').slice(0, 100), sha256: body.sha256, urls, replaces: HEX32.test(body.replaces || '') ? body.replaces : null });
+    records.set(key, { event, key, id, author: event.pubkey, at: event.created_at, name: cleanName(body.name), folder: cleanFolder(body.folder), size: body.size, type: String(body.type || '').slice(0, 100), sha256: body.sha256, urls, stores, replaces: HEX32.test(body.replaces || '') ? body.replaces : null });
   }
   const live = [...records.values()].filter((file) => !removals.has(file.key)).sort((a, b) => a.at - b.at || (a.key < b.key ? -1 : 1));
   // A later version takes the place of an earlier file only for its author or someone who may remove it.
@@ -230,21 +234,28 @@ export class Files extends EventTarget {
     return signed;
   }
 
-  async add({ serverId, channelId, file, folder = '', replaces = null, url = null, signal = null, onProgress = null }) {
+  // publicCopy: false lists the file with stores only; its bytes then go to nobody until they are deposited.
+  async add({ serverId, channelId, file, folder = '', replaces = null, url = null, stores = [], publicCopy = true, signal = null, onProgress = null }) {
     const refusal = this.refusal(serverId, channelId);
     if (refusal) throw new Error('files: you cannot add here (' + refusal + ')');
     if (file.size > MAX_FILE_BYTES) throw new Error('that file is over the ' + MAX_FILE_BYTES / 1048576 + ' MB limit');
     this.media._assertMayPost(serverId, channelId);
     const sha256 = await sha256Hex(await file.arrayBuffer());
-    const address = url || (await this.media.upload(file, { signal, onProgress })).url;
-    const signed = await this._publish(serverId, channelId, await fileTemplate({ server: serverId, channel: channelId, id: newFileId(), name: file.name, folder, size: file.size, type: file.type, sha256, urls: [address], replaces, addressOk: this.addressOk }));
+    const address = url || (publicCopy ? (await this.media.upload(file, { signal, onProgress })).url : null);
+    const signed = await this._publish(serverId, channelId, await fileTemplate({ server: serverId, channel: channelId, id: newFileId(), name: file.name, folder, size: file.size, type: file.type, sha256, urls: address ? [address] : [], stores, replaces, addressOk: this.addressOk }));
     this.media.posted?.(serverId, channelId);
     return signed;
   }
 
   async rename(serverId, channelId, file, name, folder = file.folder) {
     if (file.author !== this.auth.pubkey) throw new Error('files: only whoever added it can rename it');
-    return this._publish(serverId, channelId, await fileTemplate({ server: serverId, channel: channelId, id: file.id, name, folder, size: file.size, type: file.type, sha256: file.sha256, urls: file.urls, replaces: file.replaces, addressOk: this.addressOk }));
+    return this._publish(serverId, channelId, await fileTemplate({ server: serverId, channel: channelId, id: file.id, name, folder, size: file.size, type: file.type, sha256: file.sha256, urls: file.urls, stores: file.stores, replaces: file.replaces, addressOk: this.addressOk }));
+  }
+
+  // Names a store on your own record. A store takes bytes only under a record that already stands.
+  async keep(serverId, channelId, file, store) {
+    if (file.author !== this.auth.pubkey) throw new Error('files: only whoever added it can have a copy kept');
+    return this._publish(serverId, channelId, await fileTemplate({ server: serverId, channel: channelId, id: file.id, name: file.name, folder: file.folder, size: file.size, type: file.type, sha256: file.sha256, urls: file.urls, stores: [store, ...file.stores.filter((s) => s !== store)], replaces: file.replaces, addressOk: this.addressOk }));
   }
 
   mayRemove(serverId, channelId, file) { return !!this.auth.pubkey && (file.author === this.auth.pubkey || this._judge(serverId, channelId).mayRemove(this.auth.pubkey, file.author)); }

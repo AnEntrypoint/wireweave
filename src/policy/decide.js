@@ -79,7 +79,7 @@ export const filters = ({ server, state = null }) => {
   const owner = String(server).split(':')[0].toLowerCase();
   const staff = new Set([owner]);
   if (state) {
-    const bits = ['manage-roles', 'manage-server', 'admit', 'bridge-admit', ...new Set(Object.values(MODERATION))];
+    const bits = ['manage-roles', 'manage-server', 'admit', 'bridge-admit', 'cap-host:store', ...new Set(Object.values(MODERATION))];
     for (const pubkey of state.members.keys()) if (bits.some((b) => bitsOf(state, pubkey).has(b))) staff.add(pubkey);
   }
   const authors = [...staff].sort();

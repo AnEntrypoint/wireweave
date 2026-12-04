@@ -3,6 +3,7 @@ import { admissionOf } from './admission.js';
 import { slowmodeFrom } from './slowmode.js';
 import { automodFrom } from './automod.js';
 import { BOT_BITS, botsFrom, declaredBots } from './bots.js';
+import { storesFrom } from './stores.js';
 import { BUILTIN_ROLES, BRIDGE, EVERYONE, OWNER_POSITION, BITS, MODERATION, MAX_ROLES, MAX_MEMBER_ROLES, MAX_CHANNEL_OVERRIDES, FUTURE_SKEW_S, cleanBits } from './bits.js';
 
 export const POLICY_KIND = 30078;
@@ -11,7 +12,7 @@ const isKey = (v) => typeof v === 'string' && HEX64.test(v);
 const str = (v) => (typeof v === 'string' ? v : '');
 const num = (v) => (typeof v === 'number' || typeof v === 'string' ? Number(v) : NaN);
 const ROLE_ID = /^[a-z0-9-]{1,32}$/;
-const OBJECT_NS = ['role', 'member', 'override', 'rules', 'admit', 'invite-revoke', 'bot'];
+const OBJECT_NS = ['role', 'member', 'override', 'rules', 'admit', 'invite-revoke', 'bot', 'store'];
 
 export const ownerOf = (server) => String(server || '').split(':')[0].toLowerCase();
 
@@ -77,7 +78,7 @@ export const createState = (server) => ({
   roles: new Map(Object.values(BUILTIN_ROLES).map((r) => [r.id, r])),
   members: new Map(), overrides: new Map(), rules: { relays: [], verification: 0 },
   banned: new Set(), timeouts: new Map(), muted: new Map(), kickedAt: new Map(), serverKickedAt: new Map(), voiceMods: new Map(), nicks: new Map(),
-  admitted: new Map(), actions: [], bots: new Map()
+  admitted: new Map(), actions: [], bots: new Map(), stores: new Map()
 });
 
 export const rolesOf = (state, pubkey) => (state.members.get(pubkey) || []).map((id) => state.roles.get(id)).filter(Boolean);
@@ -236,5 +237,6 @@ export const resolve = ({ events, server, now = Date.now(), verify }) => {
   resolveModeration(state, byNs, now);
   state.admitted = admissionOf(state, byNs);
   state.bots = botsFrom(state, byNs, now);
+  state.stores = storesFrom(state, byNs, now);
   return state;
 };
