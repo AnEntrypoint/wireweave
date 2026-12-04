@@ -1,6 +1,7 @@
 import { dtag, parseDtag } from '../dtag.js';
 import { admissionOf } from './admission.js';
 import { slowmodeFrom } from './slowmode.js';
+import { automodFrom } from './automod.js';
 import { BUILTIN_ROLES, BRIDGE, EVERYONE, OWNER_POSITION, BITS, MODERATION, MAX_ROLES, MAX_MEMBER_ROLES, MAX_CHANNEL_OVERRIDES, FUTURE_SKEW_S, cleanBits } from './bits.js';
 
 export const POLICY_KIND = 30078;
@@ -222,6 +223,8 @@ export const resolve = ({ events, server, now = Date.now(), verify }) => {
     if (Array.isArray(rules.everyone)) state.roles.set(EVERYONE, { ...BUILTIN_ROLES.everyone, allow: cleanBits(rules.everyone).filter((b) => !b.startsWith('bridge-') && b !== 'publish-bridge-state') });
     state.rules = { relays: (Array.isArray(rules.relays) ? rules.relays.filter((u) => typeof u === 'string' && u.startsWith('wss://')) : []).slice(0, 8), verification: Math.max(0, Math.min(4, Math.floor(num(rules.verification) || 0))), at: Math.floor(num(rules.everyoneSince) || 0) || owned.event.created_at };
     state.rules.slowmode = slowmodeFrom(rules, owned.event.created_at);
+    const automod = automodFrom(rules, owned.event.created_at);
+    if (automod) state.rules.automod = automod;
     if (state.rules.verification) state.rules.verificationSince = Math.max(0, Math.floor(num(rules.verificationSince) || 0)) || owned.event.created_at;
     if (rules.screening) state.rules.screening = { since: Math.max(0, Math.floor(num(rules.screening.since) || 0)) || owned.event.created_at };
   }

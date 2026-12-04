@@ -160,6 +160,10 @@ export class Invites {
     return this._setRules(serverId, ({ verification, verificationSince, ...rest }, now) => (level > 0 ? { ...rest, verification: level, verificationSince: verification ? verificationSince || now : now } : rest), { detail: level > 0 ? 'proof of work level ' + level : 'proof of work off' });
   }
 
+  setAutomod(serverId, set) {
+    return this._setRules(serverId, ({ automod, ...rest }, now) => (set ? { ...rest, automod: { ...set, since: automod?.since || now } } : rest), { detail: set ? 'auto moderation on: ' + set.action : 'auto moderation off' });
+  }
+
   setSlowmode(serverId, channelId, seconds) {
     return this._setRules(serverId, (rules, now) => {
       const slowmode = { ...rules.slowmode };
