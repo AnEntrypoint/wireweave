@@ -64,6 +64,8 @@ const ACCEPTED_REASONS = /^(duplicate|exists)/i;
 const SUB_LIMIT_REASON = /subscription limit|too many (concurrent )?(subscriptions|reqs)/i;
 const RATE_NOTICE = /rate.?limit|too many (messages|requests|events)|slow down|too fast/i;
 const AUTH_REASONS = /^auth-required|^restricted:.*auth/i;
+// strfry puts "ERROR: " in front of the machine readable prefix
+const bareReason = (reason) => String(reason || '').replace(/^error:\s*/i, '');
 const SUB_TIERS = [/^(chat-|dm-|forum-|policy-|channels-|voice-presence-|voice-signals-|joined-server-|my-servers|[a-z]+-collect-)/, /^(unread-|discover-|presence-|profiles-live|events-server-|soundboard-|selfroles-|mutes-|nicks-|pages-|voice-rooms-|edges-voice-rooms-)/, /^profile/];
 const subPriority = (subId) => (SUB_TIERS[0].test(subId) ? 0 : SUB_TIERS[2].test(subId) && !SUB_TIERS[1].test(subId) ? 3 : SUB_TIERS[1].test(subId) ? 2 : 1);
 const jitter = (ms) => Math.round(ms * (0.75 + Math.random() * 0.5));
@@ -458,12 +460,12 @@ export class RelayPool extends EventTarget {
       this._onNotice(url, String(msg[1] || ''));
       this._emit('notice', { url, message: msg[1] });
     } else if (type === 'CLOSED') {
-      this._onClosed(url, subId, String(msg[2] || ''));
+      this._onClosed(url, subId, bareReason(msg[2]));
     } else if (type === 'AUTH') {
       this._onAuthChallenge(url, msg[1]);
     } else if (type === 'OK') {
       const accepted = msg[2] === true;
-      const id = msg[1], reason = msg[3] || '';
+      const id = msg[1], reason = bareReason(msg[3]);
       if (accepted) this._emit('ok', { url, id });
       else this._emit('reject', { url, id, reason });
       this._onAck(url, id, accepted, reason);
