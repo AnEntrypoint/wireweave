@@ -1,42 +1,16 @@
 import { replaceableTs } from './dtag.js';
 import { fragment, Reassembler, MTU_DEFAULT } from './frame.js';
 
+// No relay (TURN) server is bundled: the shared public ones granted nothing when measured (2026-12-04).
 const DEFAULT_ICE_SERVERS = [
   { urls: 'stun:stun.l.google.com:19302' },
   { urls: 'stun:stun1.l.google.com:19302' },
   { urls: 'stun:stun.cloudflare.com:3478' },
-  { urls: 'stun:global.stun.twilio.com:3478' },
-  { urls: 'turn:global.relay.metered.ca:80', username: 'openrelayproject', credential: 'openrelayproject' },
-  { urls: 'turn:global.relay.metered.ca:80?transport=tcp', username: 'openrelayproject', credential: 'openrelayproject' },
-  { urls: 'turn:global.relay.metered.ca:443', username: 'openrelayproject', credential: 'openrelayproject' },
-  { urls: 'turns:global.relay.metered.ca:443?transport=tcp', username: 'openrelayproject', credential: 'openrelayproject' },
-
-  { urls: 'turn:openrelay.metered.ca:443?transport=tcp', username: 'openrelayproject', credential: 'openrelayproject' }
+  { urls: 'stun:global.stun.twilio.com:3478' }
 ];
 let ICE_SERVERS = DEFAULT_ICE_SERVERS;
-let iceServersOverridden = false;
-export const setIceServers = (list) => { if (Array.isArray(list) && list.length) { ICE_SERVERS = list; iceServersOverridden = true; } };
+export const setIceServers = (list) => { if (Array.isArray(list) && list.length) ICE_SERVERS = list; };
 export const getIceServers = () => ICE_SERVERS.slice();
-
-let defaultTurnWarned = false;
-const isHostedDeployment = () => {
-  try {
-    const host = typeof location !== 'undefined' && location.hostname;
-    if (!host) return false;
-    if (host === 'localhost' || host === '127.0.0.1' || host === '[::1]' || host === '') return false;
-    if (host.endsWith('.local')) return false;
-    return true;
-  } catch { return false; }
-};
-const warnDefaultTurnCredentialsOnce = () => {
-  if (defaultTurnWarned || iceServersOverridden) return;
-  if (!isHostedDeployment()) return;
-  defaultTurnWarned = true;
-  console.warn('[wireweave] Using the bundled default TURN servers (openrelayproject shared public credentials) ' +
-    'on a non-localhost deployment. These are a free, rate-limited, no-SLA relay meant for local dev/testing — ' +
-    'NAT-restricted peers on this deployment may fail to connect or get throttled. Call setIceServers() with your ' +
-    'own TURN credentials before connecting.');
-};
 
 const PRESENCE_EXPIRY = 300000;
 const HEARTBEAT = 30000;
@@ -86,7 +60,6 @@ export class DataSession extends EventTarget {
   }
 
   async connect(room, { displayName = 'Guest' } = {}) {
-    warnDefaultTurnCredentialsOnce();
     if (!this.actor) this._initActor();
     if (!this.actor.getSnapshot().can({ type: 'connect' })) await this.disconnect();
     this.actor.send({ type: 'connect' });

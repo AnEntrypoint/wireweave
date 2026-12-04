@@ -14,6 +14,7 @@ import { createMessageBus } from './message.js';
 import { createBans } from './bans.js';
 import { createAudit } from './audit.js';
 import { createAutoMod } from './automod.js';
+import { parseTurnList, useTurnServers, turnServersInUse, probeRelay } from './ice.js';
 import { createRoles } from './roles.js';
 import { createPolicyStore } from './policy/store.js';
 import { createPins } from './pins.js';
@@ -214,7 +215,7 @@ export const createWireweave = ({
   };
 
   const api = {
-    dmFile, voiceSettings, voiceVideo, voiceQuality, mentions, pool, auth, fsm, message, bans, roles, policy, invites, audit, automod, settings, pages, media, channels, servers, chat, reactions, mutes, unread, forum, pins, selfRoles, presence, soundboard, membership, events, polls, account, remote, modules,
+    dmFile, voiceSettings, voiceVideo, voiceQuality, mentions, pool, auth, fsm, message, bans, roles, policy, invites, audit, automod, ice: { parseTurnList, useTurnServers, turnServersInUse, probeRelay }, settings, pages, media, channels, servers, chat, reactions, mutes, unread, forum, pins, selfRoles, presence, soundboard, membership, events, polls, account, remote, modules,
     get voice() { return voice; },
     ensureVoice,
     get dm() { return dm; },
