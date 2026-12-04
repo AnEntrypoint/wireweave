@@ -22,6 +22,7 @@ export { Servers, createServers } from './servers.js';
 export { MessageBus, createMessageBus } from './message.js';
 export { Bans, createBans } from './bans.js';
 export { Audit, createAudit, AUDIT_KIND, AUDIT_TYPES } from './audit.js';
+export { AutoMod, createAutoMod } from './automod.js';
 export { Roles, createRoles } from './roles.js';
 export * as policy from './policy/index.js';
 export * as capabilities from './capabilities/index.js';
