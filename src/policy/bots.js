@@ -1,6 +1,7 @@
 import { decide, lineOf } from './decide.js';
 import { newer, positionOf } from './resolve.js';
 import { dtag } from '../dtag.js';
+import { skeleton } from '../skeleton.js';
 
 // Bots (zellous docs/notes/bots-and-webhooks.md): a program with its own key that may post, in the channels and for
 // the time its grant names. A webhook token is the program's alone and has no field here to travel in.
@@ -14,14 +15,13 @@ export const BOT_CHANNELS = 20;
 const BOT_PAST = 20;
 const HEX64 = /^[0-9a-f]{64}$/;
 const NAME = /^[A-Za-z0-9][A-Za-z0-9 _.-]{0,31}$/;
-const RESERVED = /admin|moderator|owner|staff|support|system|official|everyone/;
-
-const flat = (text) => String(text).toLowerCase().replace(/[^a-z0-9]/g, '');
+const RESERVED = ['admin', 'moderator', 'owner', 'staff', 'support', 'system', 'official', 'everyone'].map(skeleton);
 
 export const botNameRefusal = (name, taken = []) => {
   if (typeof name !== 'string' || !NAME.test(name) || name !== name.trim()) return 'A bot name is 1 to 32 plain letters, numbers, spaces, dots, dashes or underscores';
-  if (RESERVED.test(flat(name))) return 'That name reads as staff';
-  if (taken.some((other) => flat(other) === flat(name))) return 'Someone here already has that name';
+  const looks = skeleton(name);
+  if (RESERVED.some((word) => looks.includes(word))) return 'That name reads as staff';
+  if (taken.some((other) => skeleton(other) === looks)) return 'Someone here already has that name';
   return '';
 };
 

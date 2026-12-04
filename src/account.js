@@ -1,6 +1,9 @@
 import { holdsAnyWord, AUTOMOD_WORDS } from './policy/automod.js';
 import { dtag, replaceableTs } from './dtag.js';
 import { normalizeRelayUrl, isLegacyDefaultRelayList } from './relay-pool.js';
+import { skeleton } from './skeleton.js';
+
+export { skeleton };
 
 const HEX64 = /^[0-9a-f]{64}$/;
 const USERNAME_RE = /^[a-z0-9_.-]{2,24}$/;
@@ -29,9 +32,6 @@ export const DEFAULT_PRIVATE = () => ({
   prefs: {}
 });
 
-const CONFUSABLE = { '0': 'o', '1': 'l', 'i': 'l', '|': 'l', '5': 's', '$': 's', '3': 'e', '@': 'a', '4': 'a', '7': 't', '8': 'b', '\u0430': 'a', '\u0435': 'e', '\u043e': 'o', '\u0440': 'p', '\u0441': 'c', '\u0445': 'x', '\u0443': 'y', '\u0456': 'l', '\u0455': 's', '\u03bf': 'o', '\u03b1': 'a' };
-
-export const skeleton = (text) => String(text || '').normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[\s._\-]+/g, '').split('').map((c) => CONFUSABLE[c] || c).join('').replace(/[^a-z0-9\u0400-\u04ff\u0370-\u03ff\u3040-\u30ff\u4e00-\u9fff]/g, '');
 
 const editDistance = (a, b) => {
   if (a === b) return 0;
