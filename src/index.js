@@ -50,6 +50,7 @@ export { Feedback, createFeedback } from './feedback.js';
 export { createFeedbackTools, feedbackToolDefinitions } from './feedback-tools.js';
 export { mountFeedbackForm } from './feedback-form.js';
 export * as modules from './modules/index.js';
+export * as privateChannels from './private.js';
 export * from './vad/index.js';
 export { ThreadScheduler, createThreadScheduler, createVoiceThread, bindVoiceThread, createBlobPlayer, LANE_STATES, parseKeptClipEvent, keptClipsFromEvents, verifyKeptClips, buildKeepTags, THREAD_MODES, VOICE_THREAD_TYPE } from './modules/voice-thread.js';
 export { CATCHUP, PcmRing, PcmBudget, encodeWav } from './voice-thread-audio.js';

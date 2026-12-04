@@ -2,7 +2,7 @@ export const BITS = Object.freeze([
   'view', 'send', 'react', 'upload', 'thread', 'mention-everyone', 'invite',
   'voice-join', 'voice-speak', 'voice-video', 'screen-share', 'page-share',
   'edit-pages', 'manage-messages', 'manage-channels', 'manage-roles', 'manage-server',
-  'timeout', 'mute', 'voice-moderate', 'nicknames', 'kick', 'ban', 'view-audit', 'automod', 'revoke-shares',
+  'timeout', 'mute', 'voice-moderate', 'nicknames', 'kick', 'ban', 'view-audit', 'automod', 'revoke-shares', 'manage-channel-keys',
   'cap-host:terminal', 'cap-view:terminal', 'cap-host:forward', 'cap-view:forward',
   'publish-bridge-state', 'bridge-channels', 'bridge-delete', 'bridge-flag', 'admit', 'bridge-admit'
 ]);
