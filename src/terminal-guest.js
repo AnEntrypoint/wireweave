@@ -86,6 +86,8 @@ export class TerminalGuest extends EventTarget {
   }
 
   leave() { this._end('you left') }
+  // The host closes a removed viewer; a viewer that reads the removal on the relays itself does not wait for a slow host.
+  drop(reason) { this._end(reason) }
 
   _send(type, bytes) { return !!this.data && this.data.send(this.delegation.host, framed(type, bytes)) }
 
