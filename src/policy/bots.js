@@ -100,7 +100,7 @@ export const botAllows = (state, key, channel, atSec, { goodAsOf = null } = {}) 
 export const botBridged = (state, key, channel, atSec) => covering(state, key, channel, atSec).some((w) => w.bridge);
 
 // Counted over everything the bot posted, shown or not, so every reader holding the same minute agrees.
-export const botHidden = (state, channel, messages) => {
+export const botHidden = (state, channel, messages, { goodAsOf = null } = {}) => {
   const hidden = new Set();
   if (!state.bots.size) return hidden;
   const recent = new Map();
@@ -109,7 +109,8 @@ export const botHidden = (state, channel, messages) => {
     const at = Math.floor(m.timestamp / 1000);
     const times = (recent.get(m.userId) || []).filter((t) => t > at - 60);
     const grant = covering(state, m.userId, channel, at).sort((a, b) => b.made - a.made)[0];
-    if (grant && times.length >= grant.perMinute) hidden.add(m.id);
+    if (!botAllows(state, m.userId, channel, at, { goodAsOf })) hidden.add(m.id);
+    else if (times.length >= grant.perMinute) hidden.add(m.id);
     recent.set(m.userId, [...times, at]);
   }
   return hidden;

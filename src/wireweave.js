@@ -113,8 +113,8 @@ export const createWireweave = ({
   media.pace = (serverId, channelId) => chat.slowmodeWaitMs(serverId, channelId);
   media.posted = (serverId, channelId) => chat.notePost(serverId, channelId);
   media.signPost = (serverId, channelId, template) => chat._signPost(serverId, channelId, template);
-  forum.gate = (serverId, channelId, pubkey, atSec) => bans.refuses(serverId, channelId, pubkey, 'send', atSec);
-  unread.gate = (serverId, channelId, event) => chat._refuses(serverId, channelId, event);
+  forum.gate = (serverId, channelId, pubkey, atSec) => bans.refuses(serverId, channelId, pubkey, 'send', atSec) || bans.botRefuses(serverId, channelId, pubkey, atSec);
+  unread.gate = (serverId, channelId, event) => chat._refuses(serverId, channelId, event) || bans.botRefuses(serverId, channelId, event.pubkey, event.created_at);
   policy.addEventListener('updated', () => { chat.pruneRefused(); chat.repace(); reactions.refresh(); forum.refresh(); });
   const audit = createAudit({ relayPool: pool, auth, policy, nostrTools });
   bans.audit = audit; roles.audit = audit; invites.audit = audit; chat.audit = audit;

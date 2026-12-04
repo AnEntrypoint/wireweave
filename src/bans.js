@@ -6,6 +6,7 @@ import { MODERATION } from './policy/bits.js';
 import { slowmodeOf, slowmodeFor, slowmodeHidden } from './policy/slowmode.js';
 import { workOwed, workMissing } from './policy/verification.js';
 import { botAllows, botHidden } from './policy/bots.js';
+import { quorum } from './capabilities/health.js';
 
 const AUDIT_LOG_MAX = 200;
 const KICK_HOLD_S = 10;
@@ -20,6 +21,10 @@ export class Bans extends EventTarget {
     this.pool = relayPool; this.auth = auth; this.roles = roles;
     this.policy = policy || roles?.policy || createPolicyStore({ relayPool, auth });
     this.store = new Map();
+    const total = this.pool.urls?.length;
+    this._goodAsOf = total && this.pool.connectedCount ? 0 : null;
+    this.pool.addEventListener?.('relay-status', () => this._health());
+    this._health();
 
     this.auditLog = [];
     this._audited = new Set();
@@ -85,13 +90,28 @@ export class Bans extends EventTarget {
   }
 
   botOf(serverId, pubkey) { return this._state(serverId)?.bots.get(pubkey) || null; }
+  // Kept apart from refuses(): a bot's post is held and shown once its grant is read, never thrown away.
+  botRefuses(serverId, channelId, pubkey, atSec = nowSec()) {
+    const state = this._state(serverId);
+    return !!state?.bots.has(pubkey) && !botAllows(state, pubkey, channelId, atSec, { goodAsOf: this.goodAsOf(serverId) });
+  }
+
+  // Null while most relays answer. Otherwise the time that stopped being so, and nothing a bot said since is shown:
+  // the relays that are gone may be the ones holding its revocation.
+  goodAsOf() { return this._goodAsOf; }
+  _health() {
+    const total = this.pool.urls?.length;
+    if (!total || !this.pool.connectedCount) return;
+    const healthy = this.pool.connectedCount() >= quorum(total);
+    if (healthy === (this._goodAsOf === null)) return;
+    this._goodAsOf = healthy ? null : nowSec();
+    for (const serverId of this.policy.servers?.keys() || []) if (this.policy.state(serverId).bots.size) this.policy.dispatchEvent(new CustomEvent('updated', { detail: { serverId } }));
+  }
 
   channelRefuses(serverId, channelId, pubkey, permission, atSec = nowSec()) {
-    const state = this.policy.state(serverId);
-    if (permission === 'send' && state.bots.has(pubkey) && !botAllows(state, pubkey, channelId, atSec, { goodAsOf: this.goodAsOf?.(serverId) ?? null })) return true;
     const mutedAt = channelId ? this.mutedSince(serverId, channelId, pubkey) : null;
     if (mutedAt !== null && atSec >= mutedAt) return true;
-    const since = deniedSince({ state, subject: pubkey, permission, channel: channelId });
+    const since = deniedSince({ state: this.policy.state(serverId), subject: pubkey, permission, channel: channelId });
     return since !== null && atSec >= since;
   }
 
@@ -102,7 +122,7 @@ export class Bans extends EventTarget {
   workMissing(serverId, channelId, pubkey, id, atSec) { return !!serverId && workMissing(this.policy.state(serverId), pubkey, channelId, id, atSec); }
   tooSoon(serverId, channelId, messages) {
     const state = this.policy.state(serverId);
-    return new Set([...slowmodeHidden(state, channelId, messages), ...botHidden(state, channelId, messages)]);
+    return new Set([...slowmodeHidden(state, channelId, messages), ...botHidden(state, channelId, messages, { goodAsOf: this.goodAsOf(serverId) })]);
   }
 
   sendRefusal(serverId, channelId, pubkey) {
