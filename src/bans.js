@@ -105,6 +105,7 @@ export class Bans extends EventTarget {
     const healthy = this.pool.connectedCount() >= quorum(total);
     if (healthy === (this._goodAsOf === null)) return;
     this._goodAsOf = healthy ? null : nowSec();
+    this.dispatchEvent(new CustomEvent('health', { detail: { healthy } }));
     for (const serverId of this.policy.servers?.keys() || []) if (this.policy.state(serverId).bots.size) this.policy.dispatchEvent(new CustomEvent('updated', { detail: { serverId } }));
   }
 

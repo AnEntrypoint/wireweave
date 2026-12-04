@@ -134,7 +134,7 @@ export const createWireweave = ({
   policy.addEventListener('updated', () => { chat.pruneRefused(); chat.repace(); reactions.refresh(); forum.refresh(); });
   const audit = createAudit({ relayPool: pool, auth, policy, nostrTools });
   const files = createFiles({ relayPool: pool, auth, policy, bans, media, audit, nostrTools, refused: (sid, cid, event) => chat._refuses(sid, cid, event) });
-  for (const source of [policy, bans]) source.addEventListener('updated', () => files.dispatchEvent(new CustomEvent('changed', { detail: {} })));
+  for (const [source, said] of [[policy, 'updated'], [bans, 'health']]) source.addEventListener(said, () => files.dispatchEvent(new CustomEvent('changed', { detail: {} })));
   bans.audit = audit; roles.audit = audit; invites.audit = audit; chat.audit = audit;
   const automod = createAutoMod({ relayPool: pool, auth, policy, bans, invites, audit });
   const remote = nip46 ? createRemoteSigner({ auth, nostrTools, nip46, storage }) : null;
