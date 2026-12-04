@@ -80,7 +80,7 @@ export class PolicyStore extends EventTarget {
   _readOlder(serverId, entry, wanted) {
     const held = [...entry.events.values()];
     for (const filter of wanted) {
-      if (!mayBeCut(filter, held)) continue;
+      if (!filter.authors || !mayBeCut(filter, held)) continue;
       const { authors, ...question } = filter;
       const mark = (author) => JSON.stringify(question) + author;
       const unread = authors.filter((a) => !entry.paged.has(mark(a)));

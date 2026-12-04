@@ -5,6 +5,7 @@ import { deniedSince, lineOf, admissionTag } from './policy/decide.js';
 import { MODERATION } from './policy/bits.js';
 import { slowmodeOf, slowmodeFor, slowmodeHidden } from './policy/slowmode.js';
 import { workOwed, workMissing } from './policy/verification.js';
+import { botAllows, botHidden } from './policy/bots.js';
 
 const AUDIT_LOG_MAX = 200;
 const KICK_HOLD_S = 10;
@@ -83,10 +84,14 @@ export class Bans extends EventTarget {
     return this.isBanned(serverId, pubkey) || this.isTimedOut(serverId, pubkey) || this.channelRefuses(serverId, channelId, pubkey, permission, atSec);
   }
 
+  botOf(serverId, pubkey) { return this._state(serverId)?.bots.get(pubkey) || null; }
+
   channelRefuses(serverId, channelId, pubkey, permission, atSec = nowSec()) {
+    const state = this.policy.state(serverId);
+    if (permission === 'send' && state.bots.has(pubkey) && !botAllows(state, pubkey, channelId, atSec, { goodAsOf: this.goodAsOf?.(serverId) ?? null })) return true;
     const mutedAt = channelId ? this.mutedSince(serverId, channelId, pubkey) : null;
     if (mutedAt !== null && atSec >= mutedAt) return true;
-    const since = deniedSince({ state: this.policy.state(serverId), subject: pubkey, permission, channel: channelId });
+    const since = deniedSince({ state, subject: pubkey, permission, channel: channelId });
     return since !== null && atSec >= since;
   }
 
@@ -95,7 +100,10 @@ export class Bans extends EventTarget {
   slowmodeFor(serverId, channelId, pubkey) { return serverId ? slowmodeFor(this.policy.state(serverId), pubkey, channelId) : 0; }
   workOwed(serverId, channelId, pubkey) { return serverId ? workOwed(this.policy.state(serverId), pubkey, channelId) : 0; }
   workMissing(serverId, channelId, pubkey, id, atSec) { return !!serverId && workMissing(this.policy.state(serverId), pubkey, channelId, id, atSec); }
-  tooSoon(serverId, channelId, messages) { return slowmodeHidden(this.policy.state(serverId), channelId, messages); }
+  tooSoon(serverId, channelId, messages) {
+    const state = this.policy.state(serverId);
+    return new Set([...slowmodeHidden(state, channelId, messages), ...botHidden(state, channelId, messages)]);
+  }
 
   sendRefusal(serverId, channelId, pubkey) {
     const verdict = this.policy.decide(serverId, pubkey, 'send', { channel: channelId });

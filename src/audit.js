@@ -13,8 +13,10 @@ export const AUDIT_TYPES = Object.freeze({
   ban: 'ban', unban: 'ban', 'server-kick': 'ban', timeout: 'timeout', 'timeout-lifted': 'timeout', mute: 'mute', unmute: 'mute',
   'voice-disconnect': 'kick', 'voice-moderate': 'voice-moderate', nickname: 'nicknames', role: 'manage-roles', 'role-deleted': 'manage-roles',
   'member-roles': 'manage-roles', 'channel-permissions': 'manage-roles', rules: 'owner', admit: 'admit', refuse: 'admit',
-  'message-deleted': 'manage-messages', 'report-resolved': 'manage-messages'
+  'message-deleted': 'manage-messages', 'report-resolved': 'manage-messages', 'bot-granted': 'cap-host:bot', 'bot-revoked': 'cap-host:bot',
+  'bot-started': 'bot', 'bot-stopped': 'bot', 'bot-refused': 'bot', 'bot-limited': 'bot'
 });
+export const BOT_ENTRIES_PER_MINUTE = 6;
 const FIELDS = ['subject', 'channel', 'minutes', 'detail'];
 
 const clean = (v) => (typeof v === 'string' ? v : '').replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2066-\u2069]/g, '').slice(0, 200);
@@ -96,6 +98,15 @@ export class Audit extends EventTarget {
         body = JSON.parse(await this._open(event.pubkey, content.to[me]));
       } catch { unreadable++; continue; }
       if (body?.zellous !== 'audit' || typeof body.type !== 'string') { unreadable++; continue; }
+      // A bot program may say only that it started, stopped or refused, and how often: no words of its own to carry a payload or a token.
+      if (AUDIT_TYPES[body.type] === 'bot') {
+        if (!state.bots.has(event.pubkey)) { unreadable++; continue; }
+        const recent = entries.filter((e) => e.by === event.pubkey && Math.abs(e.at - event.created_at) < 60).length;
+        if (recent >= BOT_ENTRIES_PER_MINUTE) continue;
+        entries.push({ id: event.id, by: event.pubkey, host: false, bot: true, at: event.created_at, type: body.type, standing: 'holds', ...(Number.isInteger(body.count) && body.count >= 0 ? { count: body.count } : {}) });
+        continue;
+      }
+      if (state.bots.has(event.pubkey)) { unreadable++; continue; }
       const sharer = sessions.get(event.pubkey);
       const bit = AUDIT_TYPES[body.type];
       const holds = event.pubkey === state.owner || (bit !== 'owner' && bit && !state.banned.has(event.pubkey) && bitsOf(state, event.pubkey).has(bit));

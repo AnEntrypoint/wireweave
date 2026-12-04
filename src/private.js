@@ -53,7 +53,7 @@ export const mayManageKeys = (state, pubkey, channel) => decide({ state, subject
 // The bridge never holds a key, since what it holds could cross to Discord: the engine gives a bridge role holder no
 // 'view' anywhere, override or not.
 const isBridge = (state, pubkey) => rolesOf(state, pubkey).some((r) => r.id === BRIDGE);
-export const mayHold = (state, pubkey, channel) => decide({ state, subject: pubkey, permission: 'view', channel }).allow;
+export const mayHold = (state, pubkey, channel) => !state.bots.has(pubkey) && decide({ state, subject: pubkey, permission: 'view', channel }).allow;
 
 export const recipientsFor = ({ state, channel, candidates }) => {
   const list = [...new Set([state.owner, ...candidates])].filter((p) => HEX64.test(p) && mayHold(state, p, channel)).sort();

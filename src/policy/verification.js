@@ -8,7 +8,7 @@ export const workBits = (state) => LEVEL_BITS[Math.min(LEVEL_BITS.length - 1, st
 
 export const workOwed = (state, subject, channel = null) => {
   const bits = workBits(state);
-  if (!bits || subject === state.owner || (state.members.get(subject) || []).length) return 0;
+  if (!bits || subject === state.owner || state.bots.has(subject) || (state.members.get(subject) || []).length) return 0;
   return decide({ state, subject, permission: 'manage-messages', channel }).allow || bitsOf(state, subject).has('manage-roles') ? 0 : bits;
 };
 

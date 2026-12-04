@@ -2,6 +2,7 @@ import { dtag, parseDtag } from '../dtag.js';
 import { admissionOf } from './admission.js';
 import { slowmodeFrom } from './slowmode.js';
 import { automodFrom } from './automod.js';
+import { BOT_BITS, botsFrom, declaredBots } from './bots.js';
 import { BUILTIN_ROLES, BRIDGE, EVERYONE, OWNER_POSITION, BITS, MODERATION, MAX_ROLES, MAX_MEMBER_ROLES, MAX_CHANNEL_OVERRIDES, FUTURE_SKEW_S, cleanBits } from './bits.js';
 
 export const POLICY_KIND = 30078;
@@ -10,7 +11,7 @@ const isKey = (v) => typeof v === 'string' && HEX64.test(v);
 const str = (v) => (typeof v === 'string' ? v : '');
 const num = (v) => (typeof v === 'number' || typeof v === 'string' ? Number(v) : NaN);
 const ROLE_ID = /^[a-z0-9-]{1,32}$/;
-const OBJECT_NS = ['role', 'member', 'override', 'rules', 'admit', 'invite-revoke'];
+const OBJECT_NS = ['role', 'member', 'override', 'rules', 'admit', 'invite-revoke', 'bot'];
 
 export const ownerOf = (server) => String(server || '').split(':')[0].toLowerCase();
 
@@ -76,7 +77,7 @@ export const createState = (server) => ({
   roles: new Map(Object.values(BUILTIN_ROLES).map((r) => [r.id, r])),
   members: new Map(), overrides: new Map(), rules: { relays: [], verification: 0 },
   banned: new Set(), timeouts: new Map(), muted: new Map(), kickedAt: new Map(), serverKickedAt: new Map(), voiceMods: new Map(), nicks: new Map(),
-  admitted: new Map(), actions: []
+  admitted: new Map(), actions: [], bots: new Map()
 });
 
 export const rolesOf = (state, pubkey) => (state.members.get(pubkey) || []).map((id) => state.roles.get(id)).filter(Boolean);
@@ -88,6 +89,7 @@ export const positionOf = (state, pubkey) => {
 
 export const bitsOf = (state, pubkey) => {
   if (pubkey === state.owner) return new Set(BITS);
+  if (state.bots.has(pubkey)) return new Set(BOT_BITS);
   const held = rolesOf(state, pubkey);
   if (held.some((r) => r.id === BRIDGE)) return new Set(BUILTIN_ROLES.bridge.allow);
   const out = new Set(state.roles.get(EVERYONE).allow);
@@ -218,7 +220,9 @@ export const resolve = ({ events, server, now = Date.now(), verify }) => {
   const byNs = index(events, server, now, verify);
   const owned = byNs.get('rules')?.get('')?.get(state.owner);
   const rules = owned?.body;
+  state.bots = new Map([...declaredBots(byNs)].filter((key) => key !== state.owner).map((key) => [key, { declared: true, name: 'bot ' + key.slice(0, 6), issuer: null, windows: [], exp: 0, revoked: false }]));
   resolveObjects(state, byNs, legacyRoles(byNs, state.owner));
+  for (const key of state.bots.keys()) state.members.delete(key);
   if (rules) {
     if (Array.isArray(rules.everyone)) state.roles.set(EVERYONE, { ...BUILTIN_ROLES.everyone, allow: cleanBits(rules.everyone).filter((b) => !b.startsWith('bridge-') && b !== 'publish-bridge-state') });
     state.rules = { relays: (Array.isArray(rules.relays) ? rules.relays.filter((u) => typeof u === 'string' && u.startsWith('wss://')) : []).slice(0, 8), verification: Math.max(0, Math.min(4, Math.floor(num(rules.verification) || 0))), at: Math.floor(num(rules.everyoneSince) || 0) || owned.event.created_at };
@@ -231,5 +235,6 @@ export const resolve = ({ events, server, now = Date.now(), verify }) => {
   applyLimits(state);
   resolveModeration(state, byNs, now);
   state.admitted = admissionOf(state, byNs);
+  state.bots = botsFrom(state, byNs, now);
   return state;
 };

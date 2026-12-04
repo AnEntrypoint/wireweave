@@ -1,3 +1,4 @@
+import { BOT_TAG } from './bots.js';
 import { BRIDGE, EVERYONE, MODERATION } from './bits.js';
 import { resolve, rolesOf, positionOf, bitsOf, POLICY_KIND } from './resolve.js';
 import { dtag } from '../dtag.js';
@@ -14,7 +15,8 @@ export const lineOf = (state, channel) => {
 };
 
 const overrideLayers = (state, subject, channel) => {
-  if (subject === state.owner) return [];
+  // A bot's reach is its grant: no override widens it, and a channel closed to everyone does not close its grant.
+  if (subject === state.owner || state.bots.has(subject)) return [];
   const held = rolesOf(state, subject);
   const bridge = held.some((r) => r.id === BRIDGE);
   return lineOf(state, channel).flatMap((id) => [[EVERYONE], held.map((r) => r.id), [subject]]
@@ -30,7 +32,7 @@ const channelBits = (state, subject, channel) => {
   return bits;
 };
 
-const screened = (state, subject, permission) => !!state.rules.screening && permission !== 'view' && !state.admitted.has(subject);
+const screened = (state, subject, permission) => !!state.rules.screening && permission !== 'view' && !state.admitted.has(subject) && !state.bots.has(subject);
 
 export const deniedSince = ({ state, subject, permission, channel = null }) => {
   const bits = subject ? deniedByBits(state, subject, permission, channel) : null;
@@ -90,5 +92,7 @@ export const filters = ({ server, state = null }) => {
     const signers = [...state.admitted].filter(([pubkey, { by }]) => staff.has(pubkey) || !state.members.get(by)?.includes(BRIDGE)).map(([pubkey]) => pubkey).sort();
     for (let i = 0; i < signers.length; i += AUTHORS_PER_FILTER) wanted.push({ kinds: [POLICY_KIND], authors: signers.slice(i, i + AUTHORS_PER_FILTER), '#t': [admissionTag(server)], limit: 500 });
   }
+  // A bot's own word, and the grants of someone no longer staff, still say that a key is a bot.
+  wanted.push({ kinds: [POLICY_KIND], '#s': [server], '#t': [BOT_TAG], limit: 500 });
   return wanted;
 };

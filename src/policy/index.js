@@ -8,4 +8,5 @@ export { slowmodeOf, slowmodeFor, slowmodeHidden, SLOWMODE_MAX_S } from './slowm
 export { LEVEL_BITS, workBits, workOwed, workDone, workMissing } from './verification.js';
 export { automodFrom, automodRule, holdsAnyWord, automodExempt, AUTOMOD_ACTIONS, AUTOMOD_TIMEOUT_MIN, RAID_LEVEL } from './automod.js';
 export { admissionOf, INVITE_CODE, KEEP_MAX } from './admission.js';
+export { botNameRefusal, botAllows, botBridged, botHidden, botDeclaration, botGrantTemplate, botRevokeTemplate, BOT_TAG, BOT_DEFAULT_S, BOT_MAX_S, BOT_PER_MINUTE, BOT_PER_MINUTE_MAX, BOT_CHANNELS } from './bots.js';
 export { decide, deniedSince, lineOf, filters, admissionTag, mayPublishBridgeState, mayPublishBridgeChannels } from './decide.js';
