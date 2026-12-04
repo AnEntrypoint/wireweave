@@ -62,6 +62,6 @@ export function readWatchers(text, cap) {
     you: { scope: view.you.scope, until: Number.isFinite(view.you.until) ? view.you.until : 0 },
     state: view.state === 'full' ? 'full' : 'reduced',
     reason: words(view.reason, 200),
-    sandbox: view.sandbox && typeof view.sandbox === 'object' ? { active: view.sandbox.active === true, shell: view.sandbox.shell === true, dangerConfirmed: view.sandbox.dangerConfirmed === true } : null
+    sandbox: view.sandbox && typeof view.sandbox === 'object' ? { active: view.sandbox.active === true, kind: typeof view.sandbox.kind === 'string' ? view.sandbox.kind.slice(0, 20) : null, witnessed: view.sandbox.witnessed === true, shell: view.sandbox.shell === true, dangerConfirmed: view.sandbox.dangerConfirmed === true } : null
   }
 }

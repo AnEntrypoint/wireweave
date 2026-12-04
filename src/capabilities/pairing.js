@@ -45,6 +45,11 @@ async function macHolds(nonce, offer, user, expiry, mac) {
   return globalThis.crypto.subtle.verify('HMAC', key, fromHex(mac), encoder.encode(macInput(offer, user, expiry)))
 }
 
+export const SHELL_SANDBOXES = Object.freeze(['bwrap', 'docker'])
+// A report carries no version. Only sharesies 2.0.13 and later call bwrap or docker witnessed, and only on Linux; everything
+// else (firejail, which let a guest out up to 2.0.12, included) is not contained.
+export const isContained = (sandbox) => !!sandbox && sandbox.active === true && sandbox.witnessed === true && SHELL_SANDBOXES.includes(sandbox.kind)
+
 const sandboxOf = (value) => (value && typeof value === 'object'
   ? { active: value.active === true, kind: typeof value.kind === 'string' ? value.kind.slice(0, 20) : null, witnessed: value.witnessed === true, shell: value.shell === true, dangerConfirmed: value.dangerConfirmed === true }
   : null)

@@ -49,6 +49,17 @@ test('atk-guest-text: a text message from the host is not read as a number of by
   assert.deepEqual([t.seen.output, t.seen.views], [[], []])
 })
 
+test('atk-guest-contain: a person given typing types only into a shell shown to be contained', async () => {
+  const held = { active: true, kind: 'bwrap', witnessed: true, shell: true, dangerConfirmed: false }
+  const cases = [[held, true], [{ ...held, kind: 'docker' }, true], [{ ...held, kind: 'firejail' }, false], [{ ...held, witnessed: false }, false], [{ ...held, active: false, kind: null, dangerConfirmed: true }, false], [undefined, false]]
+  for (const [sandbox, may] of cases) {
+    const t = guest()
+    await t.send(8, JSON.stringify({ watchers: [], you: { scope: 'input', until: SECONDS + 60 }, state: 'full', reason: '', ...(sandbox ? { sandbox } : {}) }))
+    assert.equal(t.g.canType, may, JSON.stringify(sandbox))
+    if (!may) assert.equal(t.g.input('x'), false)
+  }
+})
+
 test('atk-guest-watchers: a watcher list built to break the reader is read or refused without throwing', async () => {
   const t = guest()
   const trap = { toString: 1, valueOf: 1 }
