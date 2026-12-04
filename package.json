@@ -3,6 +3,9 @@
   "version": "0.3.64",
   "description": "nostr + webrtc voice + data SDK. networking layer for 247420 projects.",
   "type": "module",
+  "files": [
+    "src/**/*.js"
+  ],
   "main": "./src/index.js",
   "module": "./src/index.js",
   "exports": {
