@@ -171,8 +171,8 @@ export function sendCheck({ epochs, held, state, channel, me, healthy, nostrTool
   return { ok: true, why: 'ok', n: latest.n };
 }
 
-export async function messageTemplate({ server, channel, n, key, text, reply = null, edit = null, files = null, nostrTools, now }) {
-  const body = { server, channel, n, text: String(text), ...(reply ? { reply } : {}), ...(edit ? { edit } : {}), ...(files ? { files } : {}) };
+export async function messageTemplate({ server, channel, n, key, text, reply = null, edit = null, files = null, unfile = null, nostrTools, now }) {
+  const body = { server, channel, n, text: String(text), ...(reply ? { reply } : {}), ...(edit ? { edit } : {}), ...(files ? { files } : {}), ...(unfile ? { unfile } : {}) };
   return { kind: PRIVATE_KIND, created_at: seconds(now), tags: [['x', await messageTag(key)]], content: sealed(nostrTools, key, body) };
 }
 
@@ -202,5 +202,5 @@ export async function openMessage({ event, epochs, held, server, channel, state,
   const next = [...epochs.values()].filter((e) => e.n > found.n).sort((a, b) => a.n - b.n)[0];
   if (!epoch || event.created_at < epoch.made - EPOCH_SKEW_S || (next && event.created_at > next.made + EPOCH_SKEW_S)) return no('outside-epoch');
   if (!['view', 'send'].every((p) => allowedThen(state, event.pubkey, p, channel, event.created_at))) return no('not-allowed');
-  return { ok: true, n: found.n, body: { text: String(body.text ?? ''), reply: body.reply ?? null, edit: body.edit ?? null, files: body.files ?? null } };
+  return { ok: true, n: found.n, body: { text: String(body.text ?? ''), reply: body.reply ?? null, edit: body.edit ?? null, files: body.files ?? null, unfile: body.unfile ?? null } };
 }

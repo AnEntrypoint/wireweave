@@ -14,9 +14,10 @@ export class DmFileError extends Error {
 export const safeFileMime = (type) => (IMAGE_MIME.test(type || '') ? type : 'application/octet-stream');
 export const isPreviewImage = (type) => IMAGE_MIME.test(type || '');
 
-export async function encryptFile(bytes) {
-  const key = crypto.getRandomValues(new Uint8Array(32));
-  const nonce = crypto.getRandomValues(new Uint8Array(12));
+// With a key and nonce already given, the same bytes come out again: that is how a lost copy is put back.
+export async function encryptFile(bytes, kept = null) {
+  const key = kept ? fromHex(kept.key) : crypto.getRandomValues(new Uint8Array(32));
+  const nonce = kept ? fromHex(kept.nonce) : crypto.getRandomValues(new Uint8Array(12));
   const k = await crypto.subtle.importKey('raw', key, 'AES-GCM', false, ['encrypt']);
   const cipher = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv: nonce }, k, bytes));
   return { cipher, key: toHex(key), nonce: toHex(nonce), x: await sha256Hex(cipher) };

@@ -42,6 +42,7 @@ import { createSoundboard } from './soundboard.js';
 import * as modules from './modules/index.js';
 import { CHANNEL_ID, PRIVATE_TYPE, createPrivateSessions } from './private-session.js';
 import { mayHold } from './private.js';
+import { hexChannelId } from './channel-hex.js';
 
 export const createWireweave = ({
   nostrTools,
@@ -109,12 +110,44 @@ export const createWireweave = ({
     isServerDeleted: (sid) => !!servers && servers.isDeleted(sid)
   });
   const entryOf = (sid, cid) => (channels.serverId === sid ? channels.channels.find((c) => c.id === cid) || null : null);
-  const privateSessions = createPrivateSessions({ relayPool: pool, auth, policy, nostrTools, healthy: () => bans.goodAsOf() === null, channelEntry: entryOf });
+  const privateSessions = createPrivateSessions({ relayPool: pool, auth, policy, nostrTools, healthy: () => bans.goodAsOf() === null, channelEntry: entryOf, keeps: (sid) => channels.serverId === sid });
   // A channel whose entry has not arrived is treated as private if its id is shaped like one: nothing leaves in the clear by being early.
   const isPrivate = (sid, cid) => { const entry = entryOf(sid, cid); return entry ? entry.type === PRIVATE_TYPE : CHANNEL_ID.test(cid || ''); };
   chat.sealed = (sid, cid) => (isPrivate(sid, cid) ? (CHANNEL_ID.test(cid) && privateSessions.open(sid, cid)) || false : null);
   channels.sealedName = (sid, cid) => privateSessions.rooms.get(sid + '|' + cid)?.name || '';
-  privateSessions.addEventListener('changed', () => channels.refresh());
+  // Unread marks and pings of a private channel come from what its room opened: no relay can count what only a key reads.
+  const gonePrivate = (sid, event) => chat._isGone({ id: event.id, userId: event.pubkey, timestamp: event.created_at * 1000 }, sid);
+  privateSessions.addEventListener('changed', (e) => {
+    channels.refresh();
+    const { serverId, channelId } = e.detail;
+    if (!serverId) return unread.clearSealed();
+    const room = privateSessions.rooms.get(serverId + '|' + channelId);
+    if (room) unread.setSealed(serverId, channelId, room.messages.filter((m) => !m.edit && privateSessions.lineOf(m) !== null && !gonePrivate(serverId, m.event)).map((m) => ({ id: m.event.id, pubkey: m.event.pubkey, created_at: m.event.created_at, kind: 42, tags: [], content: privateSessions.lineOf(m), sealed: true })));
+  });
+  // The private channels of the other joined servers are opened too, so their marks show before one goes there.
+  const elsewhere = new Map();
+  const OTHER_ROOMS = 20;
+  const openElsewhere = (sid) => {
+    for (const cid of elsewhere.get(sid) || []) if (auth.pubkey && mayHold(policy.state(sid), auth.pubkey, cid)) privateSessions.open(sid, cid);
+  };
+  unread.addEventListener('listed', (e) => {
+    const { serverId: sid, channels: list } = e.detail;
+    const room = OTHER_ROOMS - [...elsewhere].filter(([other]) => other !== sid).reduce((n, [, ids]) => n + ids.length, 0);
+    const ids = list.filter((c) => c.type === PRIVATE_TYPE && CHANNEL_ID.test(c.id)).map((c) => c.id).slice(0, Math.max(0, room));
+    if (!ids.length) return;
+    elsewhere.set(sid, ids);
+    policy.subscribe(sid, 'private-elsewhere');
+    openElsewhere(sid);
+  });
+  policy.addEventListener('updated', (e) => openElsewhere(e.detail.serverId));
+  const forgetElsewhere = (joined) => {
+    for (const sid of [...elsewhere.keys()]) {
+      if (joined.includes(sid)) continue;
+      elsewhere.delete(sid);
+      policy.unsubscribe(sid, 'private-elsewhere');
+      privateSessions.drop(sid);
+    }
+  };
   // Every private channel one is let into is opened, for its name and for the key duty of whoever hands keys out.
   channels.addEventListener('updated', () => {
     const sid = channels.serverId;
@@ -133,7 +166,16 @@ export const createWireweave = ({
   unread.gate = (serverId, channelId, event) => chat._refuses(serverId, channelId, event) || bans.botRefuses(serverId, channelId, event.pubkey, event.created_at);
   policy.addEventListener('updated', () => { chat.pruneRefused(); chat.repace(); reactions.refresh(); forum.refresh(); });
   const audit = createAudit({ relayPool: pool, auth, policy, nostrTools });
-  const files = createFiles({ relayPool: pool, auth, policy, bans, media, audit, nostrTools, refused: (sid, cid, event) => chat._refuses(sid, cid, event) });
+  const files = createFiles({
+    relayPool: pool, auth, policy, bans, media, audit, nostrTools, refused: (sid, cid, event) => chat._refuses(sid, cid, event),
+    room: (sid, cid) => (isPrivate(sid, cid) && CHANNEL_ID.test(cid) ? privateSessions.open(sid, cid) : null),
+    gone: async (sid, cid, events) => {
+      const refs = [await hexChannelId(cid, sid)];
+      const message = (event) => ({ id: event.id, userId: event.pubkey, timestamp: event.created_at * 1000, channelRefs: refs });
+      await chat._checkDeleted(events.map(message));
+      return (event) => chat._isGone(message(event), sid);
+    },
+  });
   for (const [source, said] of [[policy, 'updated'], [bans, 'health']]) source.addEventListener(said, () => files.dispatchEvent(new CustomEvent('changed', { detail: {} })));
   bans.audit = audit; roles.audit = audit; invites.audit = audit; chat.audit = audit;
   const automod = createAutoMod({ relayPool: pool, auth, policy, bans, invites, audit });
@@ -143,7 +185,7 @@ export const createWireweave = ({
   bans.addEventListener('updated', (e) => servers?.obeyKick(e.detail.serverId, bans.kickedFromServerAt(e.detail.serverId, auth.pubkey)));
 
   let previousServerId = null;
-  const watchJoined = () => unread.watchServers((servers.servers || []).map((s) => s.id));
+  const watchJoined = () => { const joined = (servers.servers || []).map((s) => s.id); forgetElsewhere(joined); unread.watchServers(joined); };
   const servers = createServers({
     relayPool: pool, auth, storage,
     onSwitch: async (serverId) => {

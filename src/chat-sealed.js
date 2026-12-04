@@ -1,4 +1,5 @@
 import { hexChannelId } from './channel-hex.js';
+import { sealedLine } from './private-session.js';
 
 // What Chat does in a private channel: the texts come opened from the channel's room and leave sealed through it.
 // Nothing of them goes into an event tag, a kind 42 post or a typing notice.
@@ -12,15 +13,15 @@ export const loadSealed = async (chat, { scope, room, serverId, channelId, apply
     if (chat.activeScope !== scope) return;
     const byId = new Map(room.messages.map((m) => [m.event.id, m]));
     const sent = new Map(chat.messages.filter((m) => m.send).map((m) => [m.id, m.send]));
-    const list = room.messages.filter((m) => !chat._refuses(serverId, channelId, m.event)).map((m) => {
+    const list = room.messages.filter((m) => sealedLine(m) !== null && !chat._refuses(serverId, channelId, m.event)).map((m) => {
       const { event } = m;
       chat._fetchProfile(event.pubkey);
       const answered = m.reply ? byId.get(m.reply) : null;
       const original = m.edit ? byId.get(m.edit) : null;
       return {
-        id: event.id, type: 'text', userId: event.pubkey, content: m.text, channelRefs: [chanHex], sealed: true,
+        id: event.id, type: 'text', userId: event.pubkey, content: sealedLine(m), channelRefs: [chanHex], sealed: true,
         timestamp: (original && original.event.pubkey === event.pubkey ? original.event.created_at : event.created_at) * 1000,
-        replyTo: m.reply ? (answered ? { id: m.reply, userId: answered.event.pubkey, content: answered.text } : { id: m.reply }) : null,
+        replyTo: m.reply ? (answered ? { id: m.reply, userId: answered.event.pubkey, content: sealedLine(answered) ?? '' } : { id: m.reply }) : null,
         ...(m.edit ? { edited: true, editOf: m.edit, editedAt: event.created_at * 1000 } : {}),
         ...(sent.has(event.id) ? { send: sent.get(event.id) } : {}),
       };

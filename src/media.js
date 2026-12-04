@@ -42,8 +42,9 @@ export class Media {
 
   _signPost(serverId, channelId, template) { return this.signPost ? this.signPost(serverId, channelId, template) : this.auth.sign(template); }
 
-  _assertMayPost(serverId, channelId) {
-    if (this.sealed?.(serverId, channelId)) throw new Error('files cannot be sent in a private channel yet');
+  // encrypted: the caller encrypts the bytes itself and says nothing of them in the clear (the Files of a private channel).
+  _assertMayPost(serverId, channelId, { encrypted = false } = {}) {
+    if (!encrypted && this.sealed?.(serverId, channelId)) throw new Error('files cannot be attached to a message in a private channel yet; add them in its Files');
     if (this.gate?.(serverId, channelId)) throw new Error('you do not have permission to upload files in this channel');
     const slowed = this.pace?.(serverId, channelId) || 0;
     if (slowed > 0) throw new Error('slowmode: you can post again in ' + Math.ceil(slowed / 1000) + ' s');

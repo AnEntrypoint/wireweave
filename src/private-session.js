@@ -1,4 +1,6 @@
 import * as P from './private.js';
+import { cleanName } from './files.js';
+import { readAll } from './policy/paging.js';
 import { EVERYONE } from './policy/bits.js';
 
 // The living side of a private channel (zellous docs/notes/private-channels.md): what a signed in person's client
@@ -7,6 +9,15 @@ import { EVERYONE } from './policy/bits.js';
 const LOAD_WAIT_MS = 6000;
 const SETTLE_MS = 30;
 const HISTORY = 200;
+const PAGE = 500;
+
+// What a message of a private channel reads as, or null where it says nothing of its own (a file renamed or removed).
+export const sealedLine = (m) => {
+  if (m.unfile) return null;
+  const file = Array.isArray(m.files) ? m.files[0] : null;
+  if (!file) return m.text;
+  return file.changed ? null : m.text || 'Added a file: ' + cleanName(file.name) + ' (see Files)';
+};
 
 export const CHANNEL_ID = /^[0-9a-f]{32}$/;
 export const PRIVATE_TYPE = 'private';
@@ -92,9 +103,31 @@ class Room extends EventTarget {
       this.rejected = opened.rejected;
     }
     this._sub('posts', await P.messageFilters({ held: this.held, limit: HISTORY }), this._keep(this.posts), () => { this.postsLoaded = true; this.touch(); });
+    if (this.wantsAll) await this._all();
     await this._read();
     await this._duty();
     this._changed();
+  }
+
+  // Every message under the keys held, not only the newest: a list of files must not end where a page of history does.
+  async _all() {
+    const count = this.held.size;
+    if (!count || count === this.allAt) return;
+    for (const filter of await P.messageFilters({ held: this.held, limit: PAGE })) {
+      for (const event of await readAll(this.sessions.pool, filter)) if (!this.closed) this.posts.set(event.id, event);
+    }
+    this.allAt = count;
+  }
+
+  async everything() {
+    this.wantsAll = true;
+    const end = Date.now() + LOAD_WAIT_MS * 2;
+    for (;;) {
+      this.touch();
+      await this.settled();
+      if (this.closed || Date.now() > end || (this.postsLoaded && this.held.size && this.allAt === this.held.size)) return;
+      await new Promise((r) => setTimeout(r, 200));
+    }
   }
 
   async _read() {
@@ -121,7 +154,7 @@ class Room extends EventTarget {
   _mayHandOut() { return !!this.cipher && this.loaded && this.sessions.healthy(this.serverId) && this._closedToEveryone() && this.mayManage(); }
 
   async _duty() {
-    if (!this._mayHandOut() || !this.epochs.size) return;
+    if (!this._mayHandOut() || !this.epochs.size || !this.sessions.keeps(this.serverId)) return;
     const { state, channelId: channel } = this;
     const plan = P.keyPlan({ epochs: this.epochs, held: this.held, state, channel, candidates: this._candidates(), nostrTools: this.sessions.nostrTools, now: this.sessions.now(), history: !!this.sessions.channelEntry(this.serverId, this.channelId)?.history });
     if (plan.missing) return;
@@ -171,6 +204,22 @@ class Room extends EventTarget {
     await this.settled();
   }
 
+  // The name travels inside the wraps, so a new name is a new key given to everyone allowed, under that name.
+  async rename({ name, topic = null }) {
+    const wanted = String(name || '').trim().slice(0, 100);
+    if (!wanted) throw new Error('channel name cannot be empty');
+    await this.settled();
+    const turn = this._chain.then(async () => {
+      const latest = this.epochs.size ? this.held.get(Math.max(...this.epochs.keys())) : null;
+      if (!this._mayHandOut() || !this.sessions.keeps(this.serverId) || !latest) throw new Error('Only someone who hands out the keys of this channel and holds the current one can rename it, with most relays answering');
+      const roster = P.recipientsFor({ state: this.state, channel: this.channelId, candidates: this._candidates() });
+      await this._epoch({ n: Math.max(...this.epochs.keys()) + 1, key: P.newEpochKey(), wrap: roster, roster, reason: 'renamed', name: wanted, topic: topic ?? latest.topic });
+    });
+    this._chain = turn.catch(() => {});
+    await turn;
+    await this.settled();
+  }
+
   get name() { return this.epochs.size ? [...this.held].sort(([a], [b]) => b - a)[0]?.[1].name || '' : ''; }
 
   canSend() {
@@ -178,11 +227,11 @@ class Room extends EventTarget {
     return P.sendCheck({ epochs: this.epochs, held: this.held, state: this.state, channel: this.channelId, me: this.me, healthy: this.sessions.healthy(this.serverId), nostrTools: this.sessions.nostrTools, now: this.sessions.now() });
   }
 
-  async send(text, { reply = null, edit = null, sign = null } = {}) {
+  async send(text, { reply = null, edit = null, files = null, unfile = null, sign = null } = {}) {
     await this._chain;
     const check = this.canSend();
     if (!check.ok) return { ok: false, why: check.why };
-    const template = await P.messageTemplate({ server: this.serverId, channel: this.channelId, n: check.n, key: this.held.get(check.n).key, text, reply, edit, nostrTools: this.sessions.nostrTools, now: this.sessions.now() });
+    const template = await P.messageTemplate({ server: this.serverId, channel: this.channelId, n: check.n, key: this.held.get(check.n).key, text, reply, edit, files, unfile, nostrTools: this.sessions.nostrTools, now: this.sessions.now() });
     const event = await this._publish(template, sign);
     this.posts.set(event.id, event);
     await this._read();
@@ -206,9 +255,10 @@ class Room extends EventTarget {
 }
 
 export class PrivateSessions extends EventTarget {
-  constructor({ relayPool, auth, policy, nostrTools, healthy = () => true, channelEntry = () => null, now = () => Date.now() }) {
+  // keeps(serverId): whether key duty is done there. It needs the server's channel list, held for one server at a time.
+  constructor({ relayPool, auth, policy, nostrTools, healthy = () => true, channelEntry = () => null, keeps = () => true, now = () => Date.now() }) {
     super();
-    Object.assign(this, { pool: relayPool, auth, policy, nostrTools, healthy, channelEntry, now });
+    Object.assign(this, { pool: relayPool, auth, policy, nostrTools, healthy, channelEntry, keeps, now });
     this.rooms = new Map();
     this._who = auth.pubkey;
     const changed = () => { if (auth.pubkey === this._who) return; this._who = auth.pubkey; this.reset(); };
@@ -241,6 +291,12 @@ export class PrivateSessions extends EventTarget {
     await channels.createPrivate({ id, categoryId, history });
     await this.open(serverId, id).create({ name: wanted, topic });
     return id;
+  }
+
+  lineOf(m) { return sealedLine(m); }
+
+  drop(serverId) {
+    for (const [key, room] of this.rooms) if (room.serverId === serverId) { room.close(); this.rooms.delete(key); }
   }
 
   reset() {

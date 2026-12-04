@@ -53,7 +53,7 @@ export { mountFeedbackForm } from './feedback-form.js';
 export * as modules from './modules/index.js';
 export * as privateChannels from './private.js';
 export { PrivateSessions, createPrivateSessions, cipherFor, PRIVATE_TYPE } from './private-session.js';
-export { Files, createFiles, readFiles, fileTemplate, removeTemplate, filesTag, cleanName, cleanFolder, isRisky, renderType, verifyBytes, totalBytes, MAX_FILE_BYTES } from './files.js';
+export { Files, createFiles, readFiles, readPrivateFiles, fileTemplate, removeTemplate, filesTag, cleanName, cleanFolder, isRisky, renderType, verifyBytes, totalBytes, MAX_FILE_BYTES } from './files.js';
 export * as botPairing from './bot-pairing.js';
 export * as storePairing from './store-pairing.js';
 export * from './vad/index.js';

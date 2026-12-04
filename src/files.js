@@ -2,6 +2,7 @@ import { dtag, parseDtag, replaceableTs } from './dtag.js';
 import { decide } from './policy/decide.js';
 import { readAll } from './policy/paging.js';
 import { newer } from './policy/resolve.js';
+import { encryptFile, decryptFile } from './dm-file.js';
 
 // Shared files of a channel (zellous docs/notes/shared-files.md): a list of pointers to bytes on file servers.
 // The rules are pure functions every reader applies the same way; the class below only asks and signs.
@@ -89,6 +90,10 @@ export const readFiles = async ({ events, server, channel, verify, refused, mayR
     if (held && !newer(event, held.event)) continue;
     records.set(key, { event, key, id, author: event.pubkey, at: event.created_at, name: cleanName(body.name), folder: cleanFolder(body.folder), size: body.size, type: String(body.type || '').slice(0, 100), sha256: body.sha256, urls, stores, replaces: HEX32.test(body.replaces || '') ? body.replaces : null });
   }
+  return arrange(records, removals, mayRemove);
+};
+
+const arrange = (records, removals, mayRemove) => {
   const live = [...records.values()].filter((file) => !removals.has(file.key)).sort((a, b) => a.at - b.at || (a.key < b.key ? -1 : 1));
   // A later version takes the place of an earlier file only for its author or someone who may remove it.
   const byId = new Map();
@@ -113,15 +118,52 @@ export const readFiles = async ({ events, server, channel, verify, refused, mayR
   return live.filter((file) => !replacedBy.has(file.key)).map((file) => ({ ...file, versions: versionsOf(file) })).reverse();
 };
 
+const NONCE = /^[0-9a-f]{24}$/;
+// What a file message of a private channel carries: where the encrypted bytes are, the key to them, and what they are.
+const privateRecord = (body, addressOk) => {
+  if (!body || !HEX32.test(body.id || '') || !HEX64.test(body.sha256 || '') || !HEX64.test(body.key || '') || !HEX64.test(body.x || '') || !NONCE.test(body.nonce || '')) return null;
+  if (!Number.isInteger(body.size) || body.size < 0 || body.size > MAX_FILE_BYTES) return null;
+  const urls = Array.isArray(body.urls) ? body.urls.filter((url) => listable(url, addressOk)).slice(0, MAX_URLS) : [];
+  if (!urls.length) return null;
+  return { rev: Number.isInteger(body.rev) && body.rev > 0 && body.rev < 1e6 ? body.rev : 0, id: body.id, name: cleanName(body.name), folder: cleanFolder(body.folder), size: body.size, type: String(body.type || '').slice(0, 100), sha256: body.sha256, urls, stores: [], replaces: HEX32.test(body.replaces || '') ? body.replaces : null, secret: body.key, nonce: body.nonce, x: body.x, sealed: true };
+};
+
+// The same rules over the opened messages of a private channel, which have already passed the channel's own reading
+// rule. refused(event): the author may not add here at that time.
+export const readPrivateFiles = ({ messages, refused, mayRemove, goodAsOf = null, isStaff = () => false, addressOk = isPublicAddress }) => {
+  const records = new Map();
+  const removals = new Map();
+  for (const { event, files, unfile } of messages) {
+    if (unfile) {
+      const { id, author } = unfile;
+      if (HEX32.test(id || '') && HEX64.test(author || '') && (event.pubkey === author || mayRemove(event.pubkey, author))) removals.set(author + ':' + id, event.pubkey);
+      continue;
+    }
+    const body = Array.isArray(files) ? privateRecord(files[0], addressOk) : null;
+    if (!body || refused(event)) continue;
+    if (goodAsOf !== null && event.created_at > goodAsOf && !isStaff(event.pubkey)) continue;
+    const key = event.pubkey + ':' + body.id;
+    const held = records.get(key);
+    const at = Math.min(held ? held.at : event.created_at, event.created_at);
+    // Messages have no replaceable address, and two of one second have no order: a change counts what it followed.
+    if (held && (body.rev < held.rev || (body.rev === held.rev && !newer(event, held.event)))) { held.at = at; continue; }
+    records.set(key, { ...body, event, key, author: event.pubkey, at });
+  }
+  return arrange(records, removals, mayRemove);
+};
+
 export const totalBytes = (files) => files.reduce((sum, file) => sum + file.size + file.versions.reduce((s, v) => s + v.size, 0), 0);
+
+// What a file server is given of a private file: bytes it cannot read, under a name that says nothing.
+const opaque = (bytes) => new File([bytes], 'blob', { type: 'application/octet-stream' });
 
 export class Files extends EventTarget {
   isRisky(name, type) { return isRisky(name, type); }
   renderType(name, type) { return renderType(name, type); }
 
-  constructor({ relayPool, auth, policy, bans, media, audit, nostrTools, refused }) {
+  constructor({ relayPool, auth, policy, bans, media, audit, nostrTools, refused, room = () => null, gone = async () => () => false }) {
     super();
-    Object.assign(this, { pool: relayPool, auth, policy, bans, media, audit, nostrTools, refusedEvent: refused });
+    Object.assign(this, { pool: relayPool, auth, policy, bans, media, audit, nostrTools, refusedEvent: refused, room, gone });
     this.lists = new Map();
     // A run against a file server on this host replaces this; a record may otherwise point readers only at https.
     this.addressOk = isPublicAddress;
@@ -140,7 +182,15 @@ export class Files extends EventTarget {
     };
   }
 
-  read(serverId, channelId, events) { return readFiles({ events, server: serverId, channel: channelId, ...this._judge(serverId, channelId) }); }
+  // In a private channel the list is read from its opened messages, which are held in memory only; no relay is asked
+  // for a file there. room(serverId, channelId): null in any other channel.
+  async read(serverId, channelId, events) {
+    const room = this.room(serverId, channelId);
+    if (!room) return readFiles({ events, server: serverId, channel: channelId, ...this._judge(serverId, channelId) });
+    const carrying = room.messages.filter((m) => m.files || m.unfile);
+    const isGone = await this.gone(serverId, channelId, carrying.map((m) => m.event));
+    return readPrivateFiles({ messages: carrying.filter((m) => !isGone(m.event)), ...this._judge(serverId, channelId) });
+  }
 
   // Every page of the channel's records, then what arrives while the list is open.
   async open(serverId, channelId) {
@@ -148,6 +198,14 @@ export class Files extends EventTarget {
     if (this.lists.has(key)) return this.lists.get(key);
     const list = { events: new Map(), loaded: false, id: 'files-' + channelId, serverId, channelId };
     this.lists.set(key, list);
+    const room = this.room(serverId, channelId);
+    if (room) {
+      list.changed = () => this._changed(serverId, channelId);
+      room.addEventListener('changed', list.changed);
+      list.room = room;
+      room.everything().then(() => { list.loaded = true; list.changed(); }, (error) => { list.failure = error; list.changed(); });
+      return list;
+    }
     const filter = { kinds: [FILE_KIND], '#t': [await filesTag(serverId, channelId)], limit: PAGE };
     const take = (event) => { if (list.events.has(event.id)) return; list.events.set(event.id, event); this._changed(serverId, channelId); };
     this.pool.subscribe(list.id, [filter], take);
@@ -162,6 +220,7 @@ export class Files extends EventTarget {
     const list = this.lists.get(key);
     if (!list) return;
     this.pool.unsubscribe(list.id);
+    list.room?.removeEventListener('changed', list.changed);
     this.lists.delete(key);
   }
 
@@ -176,8 +235,10 @@ export class Files extends EventTarget {
   refusal(serverId, channelId) {
     const me = this.auth.pubkey;
     if (!me) return 'not-signed-in';
-    if (this.media.sealed?.(serverId, channelId)) return 'private';
     if (this.bans.goodAsOf(serverId) !== null) return 'policy-unreadable';
+    const room = this.room(serverId, channelId);
+    const keyed = room?.canSend();
+    if (keyed && !keyed.ok) return 'private-' + keyed.why;
     const state = this.policy.state(serverId);
     if (state.bots.has(me)) return 'bot';
     for (const permission of ['send', 'upload']) {
@@ -198,6 +259,7 @@ export class Files extends EventTarget {
 
   // What has been added across these channels, as far as this person's own reading rule lists it.
   async serverTotal(serverId, channelIds) {
+    channelIds = channelIds.filter((id) => !this.room(serverId, id));
     const tags = new Map();
     for (const channelId of channelIds) tags.set(await filesTag(serverId, channelId), channelId);
     if (!tags.size) return { files: 0, bytes: 0 };
@@ -222,7 +284,10 @@ export class Files extends EventTarget {
   // Anyone still holding a copy can put it back: the record names the bytes by their hash, so it stays right.
   async restore(file, copy) {
     if (copy.size !== file.size || !(await verifyBytes(await copy.arrayBuffer(), file.sha256))) throw new Error('That is not the same file: its bytes differ from the ones listed');
-    return this.media.upload(copy);
+    if (!file.secret) return this.media.upload(copy);
+    const again = await encryptFile(new Uint8Array(await copy.arrayBuffer()), { key: file.secret, nonce: file.nonce });
+    if (again.x !== file.x) throw new Error('That copy cannot be encrypted to the listed bytes');
+    return this.media.upload(opaque(again.cipher));
   }
 
   async _publish(serverId, channelId, template) {
@@ -239,7 +304,9 @@ export class Files extends EventTarget {
     const refusal = this.refusal(serverId, channelId);
     if (refusal) throw new Error('files: you cannot add here (' + refusal + ')');
     if (file.size > MAX_FILE_BYTES) throw new Error('that file is over the ' + MAX_FILE_BYTES / 1048576 + ' MB limit');
-    this.media._assertMayPost(serverId, channelId);
+    const room = this.room(serverId, channelId);
+    this.media._assertMayPost(serverId, channelId, { encrypted: !!room });
+    if (room) return this._addPrivate({ serverId, channelId, room, file, folder, replaces, signal, onProgress });
     const sha256 = await sha256Hex(await file.arrayBuffer());
     const address = url || (publicCopy ? (await this.media.upload(file, { signal, onProgress })).url : null);
     const signed = await this._publish(serverId, channelId, await fileTemplate({ server: serverId, channel: channelId, id: newFileId(), name: file.name, folder, size: file.size, type: file.type, sha256, urls: address ? [address] : [], stores, replaces, addressOk: this.addressOk }));
@@ -247,13 +314,37 @@ export class Files extends EventTarget {
     return signed;
   }
 
+  async _addPrivate({ serverId, channelId, room, file, folder, replaces, signal, onProgress }) {
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    const sealed = await encryptFile(bytes);
+    const { url } = await this.media.upload(opaque(sealed.cipher), { signal, onProgress });
+    const entry = { id: newFileId(), name: cleanName(file.name), folder: cleanFolder(folder), size: file.size, type: String(file.type).slice(0, 100), sha256: await sha256Hex(bytes), urls: [url], key: sealed.key, nonce: sealed.nonce, x: sealed.x, ...(replaces ? { replaces } : {}) };
+    if (!privateRecord(entry, this.addressOk)) throw new Error('files: the file server gave no address the file can be listed under');
+    const sent = await this._say(serverId, channelId, room, { files: [entry] });
+    this.media.posted?.(serverId, channelId);
+    return sent;
+  }
+
+  async _say(serverId, channelId, room, body) {
+    const sent = await room.send('', { ...body, sign: (template) => this.media._signPost(serverId, channelId, template) });
+    if (!sent.ok) throw new Error('files: you cannot add here (private-' + sent.why + ')');
+    this._changed(serverId, channelId);
+    return sent.event;
+  }
+
   async rename(serverId, channelId, file, name, folder = file.folder) {
     if (file.author !== this.auth.pubkey) throw new Error('files: only whoever added it can rename it');
+    const room = this.room(serverId, channelId);
+    if (room) {
+      const { id, size, type, sha256, urls, secret, nonce, x, replaces } = file;
+      return this._say(serverId, channelId, room, { files: [{ id, name: cleanName(name), folder: cleanFolder(folder), size, type, sha256, urls, key: secret, nonce, x, ...(replaces ? { replaces } : {}), rev: (file.rev || 0) + 1, changed: true }] });
+    }
     return this._publish(serverId, channelId, await fileTemplate({ server: serverId, channel: channelId, id: file.id, name, folder, size: file.size, type: file.type, sha256: file.sha256, urls: file.urls, stores: file.stores, replaces: file.replaces, addressOk: this.addressOk }));
   }
 
   // Names a store on your own record. A store takes bytes only under a record that already stands.
   async keep(serverId, channelId, file, store) {
+    if (this.room(serverId, channelId)) throw new Error('files: a store is not given files of a private channel');
     if (file.author !== this.auth.pubkey) throw new Error('files: only whoever added it can have a copy kept');
     return this._publish(serverId, channelId, await fileTemplate({ server: serverId, channel: channelId, id: file.id, name: file.name, folder: file.folder, size: file.size, type: file.type, sha256: file.sha256, urls: file.urls, stores: [store, ...file.stores.filter((s) => s !== store)], replaces: file.replaces, addressOk: this.addressOk }));
   }
@@ -264,20 +355,24 @@ export class Files extends EventTarget {
     if (!this.mayRemove(serverId, channelId, file)) throw new Error('files: you may not remove this');
     for (const version of [file, ...file.versions]) {
       if (version !== file && !this.mayRemove(serverId, channelId, version)) continue;
-      await this._publish(serverId, channelId, await removeTemplate({ server: serverId, channel: channelId, id: version.id, author: version.author }));
+      const room = this.room(serverId, channelId);
+      if (room) await this._say(serverId, channelId, room, { unfile: { id: version.id, author: version.author } });
+      else await this._publish(serverId, channelId, await removeTemplate({ server: serverId, channel: channelId, id: version.id, author: version.author }));
     }
-    if (file.author !== this.auth.pubkey) await this.audit?.record(serverId, 'file-removed', { subject: file.author, channel: channelId, detail: file.name });
+    // Those who read the log need not be in a private channel, so it names no file of one.
+    if (file.author !== this.auth.pubkey) await this.audit?.record(serverId, 'file-removed', { subject: file.author, channel: channelId, detail: this.room(serverId, channelId) ? '' : file.name });
   }
 
   // The bytes of a listed file, from whichever address still has the right ones.
   async bytes(file, { signal = null } = {}) {
     const failures = [];
     // After the listed addresses, ask every file server for these bytes by their hash: a copy put back lands there.
-    const byHash = (this.media.servers || []).map((server) => server.replace(/\/$/, '') + '/' + file.sha256);
+    const byHash = (this.media.servers || []).map((server) => server.replace(/\/$/, '') + '/' + (file.x || file.sha256));
     for (const url of new Set([...file.urls, ...byHash])) {
       try {
         const got = await this.media.download(url, { maxBytes: MAX_FILE_BYTES, signal });
-        if (await verifyBytes(got.bytes, file.sha256)) return got.bytes;
+        const plain = !file.secret ? got.bytes : await decryptFile(got.bytes, { key: file.secret, nonce: file.nonce, x: file.x }).catch(() => null);
+        if (plain && await verifyBytes(plain, file.sha256)) return plain;
         failures.push('different');
       } catch (e) { failures.push('gone: ' + e.message); }
     }

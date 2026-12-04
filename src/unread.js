@@ -40,6 +40,7 @@ export class Unread extends EventTarget {
     this._otherSeen = new Set();
     this._otherKey = '';
     this._otherTimer = null;
+    this._sealed = new Map();
     this._load();
   }
 
@@ -72,7 +73,9 @@ export class Unread extends EventTarget {
         stamps.set(serverId, event.created_at);
         let data; try { data = JSON.parse(event.content); } catch { return; }
         if (!data || !Array.isArray(data.channels) || !Array.isArray(data.categories)) return;
-        this._otherChannels.set(serverId, normalizeChannelData(data).channels.filter((c) => c && c.id && c.type !== 'voice' && (!c.restricted || ownerOf(serverId) === this.auth?.pubkey)).map((c) => c.id));
+        const listed = normalizeChannelData(data).channels;
+        this.dispatchEvent(new CustomEvent('listed', { detail: { serverId, channels: listed } }));
+        this._otherChannels.set(serverId, listed.filter((c) => c && c.id && c.type !== 'voice' && (!c.restricted || ownerOf(serverId) === this.auth?.pubkey)).map((c) => c.id));
         this._scheduleOthers(ids, key);
       },
       this.pool.eoseFromAll(() => this._scheduleOthers(ids, key), 4000));
@@ -99,13 +102,38 @@ export class Unread extends EventTarget {
     this._otherSeen = new Set();
     this.pool.unsubscribe('unread-others');
     this.pool.subscribe('unread-others', [{ kinds: [42], '#e': [...hexes.keys()], since, limit: BACKGROUND_LIMIT }], (event) => this._onOtherEvent(event));
+    for (const held of this._sealed.values()) if (held.serverId !== this.serverId) this._applySealed(held);
     this._emit();
   }
 
   _onOtherEvent(event) {
     const tags = event.tags || [];
     const at = this._otherHex.get(tags.find((t) => t[0] === 'e')?.[1]);
-    if (!at || event.pubkey === this.auth.pubkey || tags.some((t) => t[0] === 'edit') || this._otherSeen.has(event.id)) return;
+    if (at) this._countOther(at, event);
+  }
+
+  // What a private channel's room has opened, given as messages: no relay filter can count what only the key reads.
+  // Held in memory; nothing of them is stored.
+  setSealed(serverId, channelId, events) {
+    const held = { serverId, channelId, events };
+    this._sealed.set(serverId + '|' + channelId, held);
+    this._applySealed(held);
+  }
+
+  clearSealed() { this._sealed.clear(); }
+
+  _applySealed({ serverId, channelId, events }) {
+    const floor = this.lastRead[serverId + '|' + channelId] ? 0 : nowSec() - HISTORY_SEC;
+    for (const event of events) {
+      if (event.created_at < floor) continue;
+      if (serverId === this.serverId) this._count(channelId, event);
+      else if (this._others.includes(serverId)) this._countOther({ serverId, channelId }, event);
+    }
+  }
+
+  _countOther(at, event) {
+    const tags = event.tags || [];
+    if (event.pubkey === this.auth.pubkey || tags.some((t) => t[0] === 'edit') || this._otherSeen.has(event.id)) return;
     if ((event.created_at || 0) <= (this.lastRead[at.serverId + '|' + at.channelId] || 0)) return;
     this._otherSeen.add(event.id);
     const key = at.serverId + '|' + at.channelId;
@@ -125,6 +153,7 @@ export class Unread extends EventTarget {
     if (!serverId) return;
     const now = nowSec();
     if (serverId === this.serverId) { for (const channelId of this.hexToChannel.values()) this.markRead(channelId); return; }
+    for (const held of this._sealed.values()) if (held.serverId === serverId) this.lastRead[serverId + '|' + held.channelId] = now;
     for (const at of this._otherHex.values()) if (at.serverId === serverId) this.lastRead[serverId + '|' + at.channelId] = now;
     for (const [key, entry] of this._otherCounts) if (entry.serverId === serverId) this._otherCounts.delete(key);
     this._save();
@@ -238,6 +267,7 @@ export class Unread extends EventTarget {
     this.pool.subscribe('unread-' + serverId,
       [{ kinds: [42], '#e': hexes, since, limit: HISTORY_LIMIT }],
       (event) => this._onEvent(event));
+    for (const held of this._sealed.values()) if (held.serverId === serverId) this._applySealed(held);
     this._emit();
   }
 
@@ -253,7 +283,11 @@ export class Unread extends EventTarget {
     const tags = event.tags || [];
     const hex = tags.find((t) => t[0] === 'e')?.[1];
     const channelId = hex && this.hexToChannel.get(hex);
-    if (!channelId) return;
+    if (channelId) this._count(channelId, event);
+  }
+
+  _count(channelId, event) {
+    const tags = event.tags || [];
     if (channelId === this.activeChannelId && (!this.seenTest || this.seenTest())) {
       if ((event.created_at || 0) > (this.lastRead[this._lk(channelId)] || 0)) {
         this.lastRead[this._lk(channelId)] = event.created_at;
