@@ -4,4 +4,5 @@ export const SHARESIES_RUN_COMMAND = 'npx github:AnEntrypoint/sharesies#' + SHAR
 
 // The name goes inside double quotes in a shell: what means something there is left out.
 export const shellName = (name) => String(name || '').replace(/["\`$!\\\u0000-\u001f\u007f]/g, '').trim().slice(0, 40) || 'Bot';
+export const sharesiesStoreCommand = (code, name) => SHARESIES_RUN_COMMAND + ' store --pair ' + code + ' --name "' + shellName(name) + '"';
 export const sharesiesBotCommand = (code, name) => SHARESIES_RUN_COMMAND + ' bot --pair ' + code + ' --name "' + shellName(name) + '"';
