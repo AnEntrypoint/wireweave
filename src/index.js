@@ -28,6 +28,7 @@ export { parseTurnList, useTurnServers, turnServersInUse, probeRelay, TURN_LIMIT
 export { Roles, createRoles } from './roles.js';
 export * as policy from './policy/index.js';
 export * as capabilities from './capabilities/index.js';
+export { cleanPicture, withoutDetails } from './image-metadata.js';
 export * as reports from './reports.js';
 export { Pins, createPins } from './pins.js';
 export { SelfRoles, createSelfRoles } from './selfroles.js';

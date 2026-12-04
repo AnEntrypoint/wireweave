@@ -1,4 +1,5 @@
 import { hexChannelId } from './channel-hex.js';
+import { cleanPicture } from './image-metadata.js';
 import { buildKeepTags } from './modules/voice-thread.js';
 
 const MAX_UPLOAD_BYTES = 20 * 1024 * 1024;
@@ -38,6 +39,14 @@ export class Media {
     if (!relayPool || !auth) throw new Error('Media: deps required');
     this.pool = relayPool; this.auth = auth; this.servers = servers;
     this.gate = null;
+    this.keepDetails = null;
+  }
+
+  // A file as it will leave this browser: pictures lose their place, device and author details unless the sender keeps them.
+  async prepare(file) {
+    if (this.keepDetails?.()) return file;
+    try { return await cleanPicture(file); }
+    catch (e) { throw new Error(e.message + '; to send it as it is, turn off removing picture details in your settings'); }
   }
 
   _signPost(serverId, channelId, template) { return this.signPost ? this.signPost(serverId, channelId, template) : this.auth.sign(template); }
@@ -162,7 +171,7 @@ export class Media {
     if (file.size > MAX_UPLOAD_BYTES) throw new Error('file is ' + mb(file.size) + ' MB — the limit is ' + mb(MAX_UPLOAD_BYTES) + ' MB');
     this._assertMayPost(serverId, channelId);
     const chanHex = await hexChannelId(channelId, serverId);
-    const result = await this.upload(file, { onProgress, signal });
+    const result = await this.upload(await this.prepare(file), { onProgress, signal });
     if (signal && signal.aborted) throw cancelled();
     const imetaTag = ['imeta', 'url ' + result.url, 'm ' + result.type];
     if (result.size) imetaTag.push('size ' + result.size);

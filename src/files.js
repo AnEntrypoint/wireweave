@@ -1,3 +1,4 @@
+import { cleanPicture } from './image-metadata.js';
 import { dtag, parseDtag, replaceableTs } from './dtag.js';
 import { decide } from './policy/decide.js';
 import { readAll } from './policy/paging.js';
@@ -283,7 +284,10 @@ export class Files extends EventTarget {
 
   // Anyone still holding a copy can put it back: the record names the bytes by their hash, so it stays right.
   async restore(file, copy) {
-    if (copy.size !== file.size || !(await verifyBytes(await copy.arrayBuffer(), file.sha256))) throw new Error('That is not the same file: its bytes differ from the ones listed');
+    const listed = async (c) => c.size === file.size && verifyBytes(await c.arrayBuffer(), file.sha256);
+    // A picture was listed without its details; the copy its owner kept may still have them.
+    if (!(await listed(copy))) copy = await cleanPicture(copy).catch(() => copy);
+    if (!(await listed(copy))) throw new Error('That is not the same file: its bytes differ from the ones listed');
     if (!file.secret) return this.media.upload(copy);
     const again = await encryptFile(new Uint8Array(await copy.arrayBuffer()), { key: file.secret, nonce: file.nonce });
     if (again.x !== file.x) throw new Error('That copy cannot be encrypted to the listed bytes');
@@ -306,6 +310,8 @@ export class Files extends EventTarget {
     if (file.size > MAX_FILE_BYTES) throw new Error('that file is over the ' + MAX_FILE_BYTES / 1048576 + ' MB limit');
     const room = this.room(serverId, channelId);
     this.media._assertMayPost(serverId, channelId, { encrypted: !!room });
+    // Bytes already at an address are listed as they are: the record names them by their hash.
+    if (!url) file = await this.media.prepare(file);
     if (room) return this._addPrivate({ serverId, channelId, room, file, folder, replaces, signal, onProgress });
     const sha256 = await sha256Hex(await file.arrayBuffer());
     const address = url || (publicCopy ? (await this.media.upload(file, { signal, onProgress })).url : null);
