@@ -110,6 +110,7 @@ export const createWireweave = ({
   media.gate = (serverId, channelId) => !!serverId && ['send', 'upload'].some((bit) => bans.refuses(serverId, channelId, auth.pubkey, bit));
   media.pace = (serverId, channelId) => chat.slowmodeWaitMs(serverId, channelId);
   media.posted = (serverId, channelId) => chat.notePost(serverId, channelId);
+  media.signPost = (serverId, channelId, template) => chat._signPost(serverId, channelId, template);
   forum.gate = (serverId, channelId, pubkey, atSec) => bans.refuses(serverId, channelId, pubkey, 'send', atSec);
   unread.gate = (serverId, channelId, event) => chat._refuses(serverId, channelId, event);
   policy.addEventListener('updated', () => { chat.pruneRefused(); chat.repace(); reactions.refresh(); forum.refresh(); });

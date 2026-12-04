@@ -40,6 +40,8 @@ export class Media {
     this.gate = null;
   }
 
+  _signPost(serverId, channelId, template) { return this.signPost ? this.signPost(serverId, channelId, template) : this.auth.sign(template); }
+
   _assertMayPost(serverId, channelId) {
     if (this.gate?.(serverId, channelId)) throw new Error('you do not have permission to upload files in this channel');
     const slowed = this.pace?.(serverId, channelId) || 0;
@@ -162,7 +164,7 @@ export class Media {
     if (signal && signal.aborted) throw cancelled();
     const imetaTag = ['imeta', 'url ' + result.url, 'm ' + result.type];
     if (result.size) imetaTag.push('size ' + result.size);
-    const signed = await this.auth.sign({
+    const signed = await this._signPost(serverId, channelId, {
       kind: 42, created_at: Math.floor(Date.now() / 1000),
       tags: [['e', chanHex, '', 'root'], imetaTag], content: result.url
     });
@@ -177,7 +179,7 @@ export class Media {
     this._assertMayPost(serverId, channelId);
     const channelHex = await hexChannelId(channelId, serverId);
     const result = await this.upload(file);
-    const signed = await this.auth.sign({
+    const signed = await this._signPost(serverId, channelId, {
       kind: 42, created_at: Math.floor(Date.now() / 1000),
       tags: buildKeepTags({ channelHex, url: result.url, mime: result.type, durationMs, speaker: speaker || this.auth.pubkey, seq }),
       content: result.url

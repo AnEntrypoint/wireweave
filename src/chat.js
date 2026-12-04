@@ -24,14 +24,17 @@ const countLeadingZeroBits = (hexId) => {
   return bits;
 };
 
-const minePow = (getEventHash, template, difficulty, maxIterations = 2_000_000) => {
+const MINE_SLICE_MS = 12;
+// In slices, so the page keeps answering while the work is done.
+const minePow = async (getEventHash, template, difficulty, maxIterations = 4_000_000) => {
   const tags = (template.tags || []).filter((t) => t[0] !== 'nonce');
+  let pause = Date.now() + MINE_SLICE_MS;
   for (let nonce = 0; nonce < maxIterations; nonce++) {
     const candidate = { ...template, tags: [...tags, ['nonce', String(nonce), String(difficulty)]] };
-    const id = getEventHash(candidate);
-    if (countLeadingZeroBits(id) >= difficulty) return candidate;
+    if (countLeadingZeroBits(getEventHash(candidate)) >= difficulty) return candidate;
+    if (!(nonce & 63) && Date.now() >= pause) { await new Promise((r) => setTimeout(r)); pause = Date.now() + MINE_SLICE_MS; }
   }
-  return template;
+  throw new Error('the proof of work asked here could not be finished');
 };
 
 const PROFILE_MISS_TTL_MS = 10 * 60 * 1000;
@@ -42,6 +45,8 @@ const PROFILE_EOSE_WAIT_MS = 4000;
 
 const HISTORY_WAIT_MS = 6000;
 const HISTORY_PAGE = 50;
+const PURGE_MAX = 500;
+const PURGE_BATCH = 50;
 
 const supersedes = (edit, other) => edit.edited && other.userId === edit.userId && (other.id === edit.editOf || (other.edited && other.editOf === edit.editOf && other.editedAt < edit.editedAt));
 
@@ -74,6 +79,15 @@ export class Chat extends EventTarget {
     this.rateLimitWindowMs = 10000;
   }
 
+  async _signPost(serverId, channelId, template) {
+    const bits = Math.max(this.powDifficulty, this.bans?.workOwed(serverId, channelId, this.auth.pubkey) || 0);
+    const full = { ...template, pubkey: this.auth.pubkey };
+    if (!bits) return this.auth.sign(full);
+    if (!this.getEventHash) throw new Error('this app cannot do the proof of work asked here');
+    this._emit('working', { bits });
+    return this.auth.sign(await minePow(this.getEventHash, full, bits));
+  }
+
   _isBlocked(serverId, pubkey, channelId = null, atSec = Math.floor(Date.now() / 1000)) {
     if (this.bans?.refuses(serverId, channelId, pubkey, 'send', atSec)) return true;
     if (this.mutes && this.mutes.isMuted(pubkey)) return true;
@@ -81,6 +95,7 @@ export class Chat extends EventTarget {
   }
 
   _refuses(serverId, channelId, event) {
+    if (this.bans?.workMissing(serverId, channelId, event.pubkey, event.id, event.created_at)) return true;
     if (this._isBlocked(serverId, event.pubkey, channelId, event.created_at)) return true;
     return (event.tags || []).some((t) => t[0] === 'imeta') && !!this.bans?.refuses(serverId, channelId, event.pubkey, 'upload', event.created_at);
   }
@@ -91,7 +106,7 @@ export class Chat extends EventTarget {
     const next = this.messages.filter((m) => {
       if (!m.userId || m.type === 'system') return true;
       const at = Math.floor((m.editedAt || m.timestamp) / 1000);
-      return !this.bans.channelRefuses(serverId, channelId, m.userId, 'send', at) && !(m.media && this.bans.channelRefuses(serverId, channelId, m.userId, 'upload', at));
+      return !this.bans.workMissing(serverId, channelId, m.userId, m.id, at) && !this.bans.channelRefuses(serverId, channelId, m.userId, 'send', at) && !(m.media && this.bans.channelRefuses(serverId, channelId, m.userId, 'upload', at));
     });
     if (next.length === this.messages.length) return;
     this.messages = next;
@@ -201,9 +216,7 @@ export class Chat extends EventTarget {
     tags.push(...buildMentionTags(mentions));
     if (isAnnouncementPost) tags.push(['t', 'announcement']);
     for (const p of previews.slice(0, 3)) tags.push(['preview', p.url, String(p.title || '').slice(0, 120), String(p.description || '').slice(0, 240), p.image || '']);
-    let template = { kind: 42, created_at: Math.floor(Date.now() / 1000), tags, content: trimmed, pubkey: this.auth.pubkey };
-    if (this.powDifficulty > 0 && this.getEventHash) template = minePow(this.getEventHash, template, this.powDifficulty);
-    const signed = await this.auth.sign(template);
+    const signed = await this._signPost(serverId, channelId, { kind: 42, created_at: Math.floor(Date.now() / 1000), tags, content: trimmed });
     this._addMessage({ ...this._eventToMsg(signed), send: { state: 'pending', ok: 0, failed: 0, total: 0, failures: [] } });
     this.pool.publish(signed);
   }
@@ -237,7 +250,7 @@ export class Chat extends EventTarget {
     if (slowed > 0) { this._emit('send-blocked', { reason: 'slowmode', retryAfterMs: slowed }); return false; }
     this.notePost(serverId, channelId);
     const chanHex = await hexChannelId(channelId, serverId);
-    const signed = await this.auth.sign({ kind: 42, created_at: Math.floor(Date.now() / 1000), tags: [['e', chanHex, '', 'root']], content: trimmed, pubkey: this.auth.pubkey });
+    const signed = await this._signPost(serverId, channelId, { kind: 42, created_at: Math.floor(Date.now() / 1000), tags: [['e', chanHex, '', 'root']], content: trimmed });
     const ctx = this.getChannelContext();
     if (ctx.serverId === serverId && ctx.channelId === channelId) this._addMessage({ ...this._eventToMsg(signed), send: { state: 'pending', ok: 0, failed: 0, total: 0, failures: [] } });
     this.pool.publish(signed);
@@ -331,7 +344,7 @@ export class Chat extends EventTarget {
     if (msg.replyTo?.id) tags.push(['e', msg.replyTo.id, '', 'reply']);
     tags.push(...buildMentionTags(mentions));
     tags.push(['edit', msg.editOf || msg.id, String(originalSec)]);
-    const signed = await this.auth.sign({ kind: 42, created_at: Math.max(originalSec, Math.floor(Date.now() / 1000)), tags, content: trimmed, pubkey: this.auth.pubkey });
+    const signed = await this._signPost(serverId, channelId, { kind: 42, created_at: Math.max(originalSec, Math.floor(Date.now() / 1000)), tags, content: trimmed });
     this._addMessage({ ...this._eventToMsg(signed), send: { state: 'pending', ok: 0, failed: 0, total: 0, failures: [] } });
     this.pool.publish(signed);
     const retire = await this.auth.sign({ kind: 5, created_at: Math.floor(Date.now() / 1000), tags: [['e', id]], content: 'replaced by an edit' });
@@ -407,6 +420,31 @@ export class Chat extends EventTarget {
     (this.deletedIds = this.deletedIds || new Set()).add(id);
     this.messages = this.messages.filter(m => m.id !== id);
     this._emit('messages', { list: this.messages });
+  }
+
+  // Everything one person posted in the open channel since a time, asked of the relays and not only of what is on screen.
+  async deleteRecent(pubkey, sinceSec) {
+    const { serverId, channelId } = this.getChannelContext();
+    if (!serverId || !channelId) throw new Error('Open the channel first');
+    const chanHex = await hexChannelId(channelId, serverId);
+    const found = new Map(this.messages.filter((m) => m.userId === pubkey && m.timestamp / 1000 >= sinceSec && m.type !== 'system').map((m) => [m.id, m]));
+    await new Promise((resolve) => {
+      const id = 'chat-purge-' + Math.random().toString(36).slice(2);
+      const done = this.pool.eoseFromAll(() => { this.pool.unsubscribe(id); resolve(); }, HISTORY_WAIT_MS);
+      this.pool.subscribe(id, [{ kinds: [42], authors: [pubkey], '#e': [chanHex], since: sinceSec, limit: PURGE_MAX }], (event) => { if (!found.has(event.id)) found.set(event.id, this._eventToMsg(event)); }, done);
+    });
+    const mine = [...found.values()].filter((m) => !this.deletedIds.has(m.id) && this.canModerate(serverId, m)).map((m) => m.id);
+    for (let i = 0; i < mine.length; i += PURGE_BATCH) {
+      const batch = mine.slice(i, i + PURGE_BATCH);
+      const signed = await this.auth.sign({ kind: 5, created_at: Math.floor(Date.now() / 1000), tags: batch.map((id) => ['e', id]), content: 'deleted' });
+      this.pool.publish(signed);
+      for (const id of batch) this.deletedIds.add(id);
+    }
+    if (!mine.length) return 0;
+    this.messages = this.messages.filter((m) => !this.deletedIds.has(m.id));
+    this._emit('messages', { list: this.messages });
+    this.audit?.record(serverId, 'message-deleted', { subject: pubkey, channel: channelId, detail: mine.length + ' messages' });
+    return mine.length;
   }
 
   _noteBridgeIdentity(event, tTags) {
