@@ -100,23 +100,18 @@ export class Bans extends EventTarget {
     return verdict.reason === 'banned' || verdict.reason === 'timed-out' ? 'banned-or-timed-out' : verdict.reason;
   }
 
-  _assertCanTarget(serverId, targetPubkey) {
-    if (!this.roles) return;
-    if (this.roles.isOwner(serverId)) return;
-    const targetRole = this.roles.getRole(serverId, targetPubkey);
-    if (targetRole === 'owner') throw new Error('Cannot take action against the server owner');
-    if (targetRole === 'admin') throw new Error('Only the owner can take action against another admin');
-    if (targetRole === 'moderator' && !this.roles.isAdmin(serverId)) throw new Error('Only an admin can take action against another moderator');
-  }
-
-  _assertStaff(serverId, { admin = false } = {}) {
+  // The same engine every reader runs decides whether an action would count, so a role of any name works.
+  _assertMay(serverId, bit, target) {
     if (!this.auth?.isLoggedIn()) throw new Error('Not logged in');
-    if (this.roles && !(admin ? this.roles.isAdmin(serverId) : this.roles.isMod(serverId))) throw new Error('Insufficient permissions');
+    if (!this.policy || !serverId) return;
+    const verdict = this.policy.decide(serverId, this.auth.pubkey, bit, { target });
+    if (verdict.allow) return;
+    if (verdict.reason === 'outranked') throw new Error(target === this.policy.state(serverId).owner ? 'Cannot take action against the server owner' : 'They rank as high as you or higher here');
+    throw new Error('Insufficient permissions');
   }
 
   async ban(serverId, pubkey) {
-    this._assertStaff(serverId, { admin: true });
-    this._assertCanTarget(serverId, pubkey);
+    this._assertMay(serverId, 'ban', pubkey);
     const dTag = dtag('ban', serverId, pubkey);
     const signed = await this.auth.sign({
       kind: 30078, created_at: replaceableTs(),
@@ -127,7 +122,7 @@ export class Bans extends EventTarget {
   }
 
   async unban(serverId, pubkey) {
-    this._assertStaff(serverId, { admin: true });
+    this._assertMay(serverId, 'ban', pubkey);
     const dTag = dtag('unban', serverId, pubkey);
     const signed = await this.auth.sign({
       kind: 30078, created_at: replaceableTs(),
@@ -138,10 +133,7 @@ export class Bans extends EventTarget {
   }
 
   async timeout(serverId, pubkey, minutes) {
-    if (!this.policy?.decide(serverId, this.auth.pubkey, 'timeout', { target: pubkey }).allow) {
-      this._assertStaff(serverId);
-      this._assertCanTarget(serverId, pubkey);
-    }
+    this._assertMay(serverId, 'timeout', pubkey);
     const expiry = Math.floor(Date.now() / 1000) + (minutes * 60);
     const dTag = dtag('timeout', serverId, pubkey);
     const signed = await this.auth.sign({
@@ -153,8 +145,7 @@ export class Bans extends EventTarget {
   }
 
   async clearTimeout(serverId, pubkey) {
-    this._assertStaff(serverId);
-    this._assertCanTarget(serverId, pubkey);
+    this._assertMay(serverId, 'timeout', pubkey);
     const dTag = dtag('timeout', serverId, pubkey);
     const signed = await this.auth.sign({
       kind: 30078, created_at: replaceableTs(),
@@ -172,8 +163,7 @@ export class Bans extends EventTarget {
 
   async kickFromVoice(serverId, pubkey) {
     if (!this.auth?.isLoggedIn()) throw new Error('Not logged in');
-    if (serverId) this._assertStaff(serverId);
-    if (serverId) this._assertCanTarget(serverId, pubkey);
+    if (serverId) this._assertMay(serverId, 'kick', pubkey);
     const signed = await this.auth.sign({
       kind: 30078, created_at: replaceableTs(),
       tags: [['d', dtag('kick', pubkey)], ...(serverId ? [['s', serverId]] : [])], content: ''
@@ -182,9 +172,7 @@ export class Bans extends EventTarget {
   }
 
   async mute(serverId, channelId, pubkey) {
-    if (!this.auth?.isLoggedIn()) throw new Error('Not logged in');
-    if (this.roles && !this.roles.isMod(serverId)) throw new Error('Insufficient permissions');
-    this._assertCanTarget(serverId, pubkey);
+    this._assertMay(serverId, 'mute', pubkey);
     const dTag = dtag('mute', serverId, channelId, pubkey);
     const signed = await this.auth.sign({
       kind: 30078, created_at: replaceableTs(),
@@ -195,8 +183,7 @@ export class Bans extends EventTarget {
   }
 
   async unmute(serverId, channelId, pubkey) {
-    if (!this.auth?.isLoggedIn()) throw new Error('Not logged in');
-    if (this.roles && !this.roles.isMod(serverId)) throw new Error('Insufficient permissions');
+    this._assertMay(serverId, 'mute', pubkey);
     const dTag = dtag('mute', serverId, channelId, pubkey);
     const signed = await this.auth.sign({
       kind: 30078, created_at: replaceableTs(),
@@ -207,8 +194,7 @@ export class Bans extends EventTarget {
   }
 
   async setVoiceMod(serverId, pubkey, patch) {
-    this._assertStaff(serverId);
-    this._assertCanTarget(serverId, pubkey);
+    this._assertMay(serverId, 'voice-moderate', pubkey);
     const was = this.voiceMod(serverId, pubkey) || {};
     const next = { mute: !!was.mute, deaf: !!was.deaf, ...patch };
     if (patch.moveTo) next.moveAt = nowSec();
@@ -221,8 +207,7 @@ export class Bans extends EventTarget {
   }
 
   async kickFromServer(serverId, pubkey) {
-    this._assertStaff(serverId, { admin: true });
-    this._assertCanTarget(serverId, pubkey);
+    this._assertMay(serverId, 'ban', pubkey);
     const signed = await this.auth.sign({
       kind: 30078, created_at: replaceableTs(),
       tags: [['d', dtag('srvkick', serverId, pubkey)], ['s', serverId]],
@@ -233,8 +218,7 @@ export class Bans extends EventTarget {
   }
 
   async setNickname(serverId, pubkey, nick) {
-    this._assertStaff(serverId);
-    this._assertCanTarget(serverId, pubkey);
+    this._assertMay(serverId, 'nicknames', pubkey);
     const clean = String(nick || '').replace(/\s+/g, ' ').trim().slice(0, NICK_MAX);
     const signed = await this.auth.sign({
       kind: 30078, created_at: replaceableTs(),
@@ -246,7 +230,7 @@ export class Bans extends EventTarget {
   }
 
   async keep(serverId, items) {
-    this._assertStaff(serverId);
+    if (!this.auth?.isLoggedIn()) throw new Error('Not logged in');
     const signed = [];
     for (const item of items) {
       const { ns, pubkey, channel } = item;
