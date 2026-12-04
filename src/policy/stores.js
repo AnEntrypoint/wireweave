@@ -15,7 +15,8 @@ export const STORE_DEFAULTS = Object.freeze({ total: 1024 ** 3, perFile: STORE_F
 const LISTED = 32;
 const HEX64 = /^[0-9a-f]{64}$/;
 const ROLE = /^[a-z0-9-]{1,32}$/;
-const PRIVATE_ID = /^pv-/;
+// The shape of a private channel's id (private.js newChannelId): a store is never given one.
+const PRIVATE_ID = /^[0-9a-f]{32}$/;
 
 export const storeNameRefusal = (name, taken = []) => botNameRefusal(name, taken).replace(/^A bot name/, 'A store name');
 
