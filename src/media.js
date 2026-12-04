@@ -42,6 +42,8 @@ export class Media {
 
   _assertMayPost(serverId, channelId) {
     if (this.gate?.(serverId, channelId)) throw new Error('you do not have permission to upload files in this channel');
+    const slowed = this.pace?.(serverId, channelId) || 0;
+    if (slowed > 0) throw new Error('slowmode: you can post again in ' + Math.ceil(slowed / 1000) + ' s');
   }
 
   async _genAuth(file) {
@@ -164,6 +166,7 @@ export class Media {
       kind: 42, created_at: Math.floor(Date.now() / 1000),
       tags: [['e', chanHex, '', 'root'], imetaTag], content: result.url
     });
+    this.posted?.(serverId, channelId);
     this.pool.publish(signed);
     return { signed, result };
   }

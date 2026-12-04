@@ -66,6 +66,7 @@ export class Chat extends EventTarget {
     this._historyStartSec = 0;
     this.profiles = new Map(); this.fetching = new Set();
     this._sendTimes = [];
+    this._posted = new Map();
     this._profileQueue = new Set();
     this._profileTimer = null;
     this.pool.addEventListener('publish-status', (e) => this._applySendStatus(e.detail));
@@ -95,6 +96,25 @@ export class Chat extends EventTarget {
     if (next.length === this.messages.length) return;
     this.messages = next;
     this._emit('messages', { list: next });
+  }
+
+  slowmodeWaitMs(serverId, channelId) {
+    const seconds = this.bans?.slowmodeFor(serverId, channelId, this.auth.pubkey);
+    if (!seconds) return 0;
+    const here = channelId === this.activeChannelId ? this.messages.filter((m) => m.userId === this.auth.pubkey && m.type !== 'system') : [];
+    const last = here.reduce((at, m) => Math.max(at, Math.floor(m.timestamp / 1000)), this._posted.get(serverId + '|' + channelId) || 0);
+    return last && last >= this.bans.slowmodeSince(serverId, channelId) ? Math.max(0, (last + seconds) * 1000 - Date.now()) : 0;
+  }
+
+  notePost(serverId, channelId, atSec = Math.floor(Date.now() / 1000)) { this._posted.set(serverId + '|' + channelId, atSec); }
+
+  repace() { if (this.activeScope) this._emit('messages', { list: this.messages }); }
+
+  _paced(list) {
+    const { serverId } = this.getChannelContext();
+    if (!this.bans || !serverId || !this.activeChannelId) return list;
+    const hidden = this.bans.tooSoon(serverId, this.activeChannelId, list);
+    return hidden.size ? list.filter((m) => !hidden.has(m.id)) : list;
   }
 
   rateLimitRetryAfterMs() {
@@ -148,6 +168,12 @@ export class Chat extends EventTarget {
       return;
     }
 
+    const slowed = this.slowmodeWaitMs(serverId, channelId);
+    if (slowed > 0) {
+      this._emit('send-blocked', { reason: 'slowmode', retryAfterMs: slowed });
+      return false;
+    }
+
     const isAnnouncementPost = announcement || channelType === 'announcement';
     if (isAnnouncementPost && !this.isAdmin(serverId)) {
       this._emit('send-blocked', { reason: 'announcement-admin-only' });
@@ -168,6 +194,7 @@ export class Chat extends EventTarget {
       return this._rateChain;
     }
     this._sendTimes.push(Date.now());
+    this.notePost(serverId, channelId);
     const chanHex = await hexChannelId(channelId, serverId);
     const tags = [['e', chanHex, '', 'root']];
     if (replyTo?.id) tags.push(['e', replyTo.id, '', 'reply']);
@@ -206,6 +233,9 @@ export class Chat extends EventTarget {
     if (this.bans?.sendRefusal(serverId, channelId, this.auth.pubkey)) return;
     const trimmed = String(content || '').trim();
     if (!trimmed) return;
+    const slowed = this.slowmodeWaitMs(serverId, channelId);
+    if (slowed > 0) { this._emit('send-blocked', { reason: 'slowmode', retryAfterMs: slowed }); return false; }
+    this.notePost(serverId, channelId);
     const chanHex = await hexChannelId(channelId, serverId);
     const signed = await this.auth.sign({ kind: 42, created_at: Math.floor(Date.now() / 1000), tags: [['e', chanHex, '', 'root']], content: trimmed, pubkey: this.auth.pubkey });
     const ctx = this.getChannelContext();
@@ -542,7 +572,11 @@ export class Chat extends EventTarget {
     this.pool.publish(signed);
   }
 
-  _emit(t, d) { this.dispatchEvent(new CustomEvent(t, { detail: d })); }
+  _emit(t, d) {
+    if (t === 'messages') d = { ...d, list: this._paced(d.list) };
+    if (t === 'message' && !this._paced(this.messages).some((m) => m.id === d.message.id)) return;
+    this.dispatchEvent(new CustomEvent(t, { detail: d }));
+  }
 }
 
 export const createChat = (opts) => new Chat(opts);
