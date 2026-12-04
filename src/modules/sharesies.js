@@ -1,8 +1,9 @@
 import { registerProtocol } from './registry.js';
 import { createDataSession } from '../data.js';
+import { SHARESIES_TAG, SHARESIES_RUN_COMMAND } from '../sharesies-release.js';
 
 export const SHARESIES_NAMESPACE = 'sharesies';
-export const SHARESIES_RUN_COMMAND = 'npx github:AnEntrypoint/sharesies';
+export { SHARESIES_TAG, SHARESIES_RUN_COMMAND };
 export const SHARESIES_WEB_BASE = 'https://anentrypoint.github.io/sharesies/';
 export const SHARESIES_HOST_NAME = 'host';
 export const SHARESIES_GUEST_NAME = 'guest';
