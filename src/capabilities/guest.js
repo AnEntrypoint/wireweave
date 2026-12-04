@@ -2,6 +2,7 @@ import { CAPS, HEX64, KIND, MAX_GRANT_S, contentOf, dTag } from './records.js'
 
 export const MAX_GUEST_S = 12 * 3600
 export const CHALLENGE_KIND = 22242
+export const STORE_FRAME = 10
 export const TERMINAL_FRAME = Object.freeze({ STDIN: 0, STDOUT: 1, STDERR: 2, EXIT: 3, RESIZE: 4, AUTH: 5, ROLE: 6, NOTICE: 7, WATCHERS: 8, CHALLENGE: 9 })
 const MAX_WATCHERS = 200
 const encoder = new TextEncoder()
