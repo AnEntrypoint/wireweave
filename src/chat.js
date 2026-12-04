@@ -554,6 +554,8 @@ export class Chat extends EventTarget {
 
   _fetchProfile(pubkey) {
     if (this.fetching.has(pubkey)) return;
+    // A known author in the live profile subscription gets changes pushed; asking again would repeat it on every message.
+    if (this.profiles.has(pubkey) && this._liveAuthors?.has(pubkey)) return;
     const missedAt = this._profileMiss?.get(pubkey);
     if (missedAt !== undefined && Date.now() - missedAt < PROFILE_MISS_TTL_MS) return;
     this.fetching.add(pubkey);
@@ -571,8 +573,10 @@ export class Chat extends EventTarget {
 
   _watchProfilesLive(batch) {
     const live = (this._liveAuthors ||= new Set());
+    const added = batch.some((pk) => !live.has(pk));
     for (const pk of batch) { live.delete(pk); live.add(pk); }
     while (live.size > PROFILE_LIVE_MAX) live.delete(live.values().next().value);
+    if (!added) return;
     this._liveSince ||= Math.floor(Date.now() / 1000) - 5;
     this.pool.subscribe('profiles-live', [{ kinds: [0], authors: [...live], since: this._liveSince }], (event) => this._ingestProfile(event));
   }

@@ -2,6 +2,8 @@
 
 const REACTION_TARGET_CAP = 500;
 const REACTION_RESUB_DEBOUNCE_MS = 250;
+// Targets gathered since the full filter was last sent travel in a second, small one; past this many they are folded in.
+const REACTION_RECENT_MAX = 40;
 
 export class Reactions extends EventTarget {
   constructor({ relayPool, auth }) {
@@ -63,12 +65,15 @@ export class Reactions extends EventTarget {
   }
 
   _resubscribe() {
-    if (this._subId) this.pool.unsubscribe(this._subId);
-    this._subId = null;
     const ids = Array.from(this.ids);
     if (!ids.length) return;
-    this._subId = 'reactions-live';
-    this.pool.subscribe(this._subId, [{ kinds: [7], '#e': ids }], (event) => this._applyReaction(event));
+    const recent = ids.filter((id) => !this._sent?.has(id));
+    const fold = !this._sent || recent.length > REACTION_RECENT_MAX;
+    if (!fold && !recent.length) return;
+    if (fold) this._sent = new Set(ids);
+    const onEvent = (event) => this._applyReaction(event);
+    this.pool.subscribe(fold ? 'reactions-live' : 'reactions-recent', [{ kinds: [7], '#e': fold ? ids : recent }], onEvent);
+    if (fold) this.pool.unsubscribe('reactions-recent');
   }
 
   _applyReaction(event, { local = false } = {}) {
