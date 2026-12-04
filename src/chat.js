@@ -306,7 +306,7 @@ export class Chat extends EventTarget {
         if (this.activeScope !== scope) return;
         if (loaded) this._addMessage(msg); else collected.push(msg);
       },
-      (url) => {
+      (url, asked) => {
         if (!loaded && this.activeScope === scope) {
           loaded = true;
           const first = collected.slice();
@@ -321,7 +321,7 @@ export class Chat extends EventTarget {
             if (this.messages.length) settle();
           });
         }
-        everyone(url);
+        everyone(url, asked);
       });
     for (const ev of (this.pool.outboxEvents ? this.pool.outboxEvents() : [])) {
       if (ev.kind !== 42 || ev.pubkey !== this.auth.pubkey || !(ev.tags || []).some((t) => t[0] === 'e' && t[1] === chanHex)) continue;

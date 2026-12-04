@@ -68,6 +68,9 @@ const AUTH_REASONS = /^auth-required|^restricted:.*auth/i;
 const bareReason = (reason) => String(reason || '').replace(/^error:\s*/i, '');
 const SUB_TIERS = [/^(chat-|private-|dm-|forum-|policy-|channels-|voice-presence-|voice-signals-|joined-server-|my-servers|[a-z]+-collect-)/, /^(unread-|discover-|presence-|profiles-live|events-server-|soundboard-|selfroles-|mutes-|nicks-|pages-|voice-rooms-|edges-voice-rooms-)/, /^profile/];
 const subPriority = (subId) => (SUB_TIERS[0].test(subId) ? 0 : SUB_TIERS[2].test(subId) && !SUB_TIERS[1].test(subId) ? 3 : SUB_TIERS[1].test(subId) ? 2 : 1);
+// What a read limit may take from fewer relays: history, counts, names and faces. Authority, deletions, direct messages,
+// private channels, voice and everything unnamed here is asked of every relay.
+const TRIMMABLE = /^(chat-(?!deleted|purge|live)|th-|unread-|profiles-|profile-once-|profile-sub-|reactions-|presence-|discover-)/;
 const jitter = (ms) => Math.round(ms * (0.75 + Math.random() * 0.5));
 
 const EWMA_ALPHA = 0.3;
@@ -214,6 +217,7 @@ export class RelayPool extends EventTarget {
 
     this._pubs = new Map();
     this._signAuth = null;
+    this.readLimit = 0;
     this.budget = publishBudget === false ? null : new PublishBudget(publishBudget);
     this._budgetDrainTimer = null;
 
@@ -221,6 +225,42 @@ export class RelayPool extends EventTarget {
     let n = 2;
     while (debug.get(this._debugKey)) this._debugKey = 'relayPool' + n++;
     debug.register(this._debugKey, this);
+  }
+
+  // 0 reads everything from every relay. Publishing always goes to all of them.
+  setReadLimit(count) {
+    this.readLimit = count > 0 ? Math.floor(count) : 0;
+    this._reconcileReads();
+  }
+
+  _isReader(url) {
+    let place = 0;
+    for (const u of this.urls) {
+      if (this.relays.get(u)?.ws?.readyState !== 1) continue;
+      if (u === url) return place < this.readLimit;
+      place += 1;
+    }
+    return false;
+  }
+
+  _asks(url, subId) { return !this.readLimit || !TRIMMABLE.test(subId) || this._isReader(url); }
+
+  _askedCount(subId) {
+    const connected = this.connectedCount();
+    return this.readLimit && TRIMMABLE.test(subId) ? Math.min(this.readLimit, connected) : connected;
+  }
+
+  _reconcileReads() {
+    for (const [url, relay] of this.relays) {
+      if (relay.ws?.readyState !== 1) continue;
+      for (const subId of this.subs.keys()) {
+        if (this._asks(url, subId)) { this._sendReq(url, relay, subId); continue; }
+        if (relay.subIds.has(subId)) { relay.ws.send(JSON.stringify(['CLOSE', subId])); this._bump(url, 'out'); relay.subIds.delete(subId); }
+        relay.queue = relay.queue.filter((id) => id !== subId);
+        relay.deferred.delete(subId);
+      }
+      this._drainQueue(url, relay);
+    }
   }
 
   _bump(url, dir) {
@@ -388,6 +428,7 @@ export class RelayPool extends EventTarget {
       relay.authFailed = false;
       relay.challenge = null;
       for (const subId of this.subs.keys()) this._sendReq(url, relay, subId);
+      if (this.readLimit) this._reconcileReads();
       this._drainPending(url, ws);
       this._scheduleOutboxFlush();
     };
@@ -418,6 +459,7 @@ export class RelayPool extends EventTarget {
       this._maybeRotate();
       relay._openedAt = null;
       if (this._closed) return;
+      if (this.readLimit) this._reconcileReads();
       const t = setTimeout(() => this._open(url), jitter(relay.reconnectDelay));
       this._reconnectTimers.set(url, t);
     };
@@ -454,7 +496,7 @@ export class RelayPool extends EventTarget {
         this._scheduleSaveHealth();
       }
       if (relay) { relay.rateLimitLevel = 0; if (relay.subIds.has(subId)) relay.deferred.delete(subId); }
-      this.subs.get(subId)?.onEose?.(url);
+      this.subs.get(subId)?.onEose?.(url, this._askedCount(subId));
       this._emit('eose', { subId });
     } else if (type === 'NOTICE') {
       this._onNotice(url, String(msg[1] || ''));
@@ -474,7 +516,7 @@ export class RelayPool extends EventTarget {
 
   _sendReq(url, relay, subId) {
     const sub = this.subs.get(subId);
-    if (!sub || relay.ws?.readyState !== 1 || relay.blocked.has(subId) || relay.subIds.has(subId)) return;
+    if (!sub || relay.ws?.readyState !== 1 || relay.blocked.has(subId) || relay.subIds.has(subId) || !this._asks(url, subId)) return;
     if (Date.now() < relay.rateLimitedUntil) { relay.deferred.add(subId); this._scheduleResume(url, relay); return; }
     if (relay.subIds.size >= relay.maxReqs && !this._evictLowerPriority(relay, subId)) {
       if (!relay.queue.includes(subId)) {
@@ -720,9 +762,9 @@ export class RelayPool extends EventTarget {
       done();
     };
     const timer = timeoutMs ? setTimeout(fire, timeoutMs) : null;
-    return (url) => {
+    return (url, asked) => {
       seen.add(url);
-      if (seen.size >= Math.max(1, this.connectedCount())) fire();
+      if (seen.size >= Math.max(1, asked ?? this.connectedCount())) fire();
     };
   }
 
@@ -959,6 +1001,7 @@ export class RelayPool extends EventTarget {
       }
       this.relays.delete(url);
     }
+    if (this.readLimit) this._reconcileReads();
     this._emit('relays', { urls: this.relayList() });
     return true;
   }
