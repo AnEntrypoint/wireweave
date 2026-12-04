@@ -50,6 +50,11 @@ export const SHELL_SANDBOXES = Object.freeze(['bwrap', 'docker'])
 // else (firejail, which let a guest out up to 2.0.12, included) is not contained.
 export const isContained = (sandbox) => !!sandbox && sandbox.active === true && sandbox.witnessed === true && SHELL_SANDBOXES.includes(sandbox.kind)
 
+// A host says dangerConfirmed only when it runs no sandbox and its sharer accepted that at that computer; whoever types
+// there acts as that sharer, and is told so.
+export const isDangerConfirmed = (sandbox) => !!sandbox && sandbox.active === false && sandbox.dangerConfirmed === true
+export const mayType = (sandbox) => isContained(sandbox) || isDangerConfirmed(sandbox)
+
 const sandboxOf = (value) => (value && typeof value === 'object'
   ? { active: value.active === true, kind: typeof value.kind === 'string' ? value.kind.slice(0, 20) : null, witnessed: value.witnessed === true, shell: value.shell === true, dangerConfirmed: value.dangerConfirmed === true }
   : null)

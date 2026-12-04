@@ -49,9 +49,9 @@ test('atk-guest-text: a text message from the host is not read as a number of by
   assert.deepEqual([t.seen.output, t.seen.views], [[], []])
 })
 
-test('atk-guest-contain: a person given typing types only into a shell shown to be contained', async () => {
+test('atk-guest-contain: a person given typing types only into a contained program or one whose sharer confirmed the danger', async () => {
   const held = { active: true, kind: 'bwrap', witnessed: true, shell: true, dangerConfirmed: false }
-  const cases = [[held, true], [{ ...held, kind: 'docker' }, true], [{ ...held, kind: 'firejail' }, false], [{ ...held, witnessed: false }, false], [{ ...held, active: false, kind: null, dangerConfirmed: true }, false], [undefined, false]]
+  const cases = [[held, true], [{ ...held, kind: 'docker' }, true], [{ ...held, kind: 'firejail' }, false], [{ ...held, witnessed: false }, false], [{ ...held, active: false, kind: null, witnessed: false, dangerConfirmed: true }, true], [{ active: false, kind: null, witnessed: false, shell: false, dangerConfirmed: true }, true], [{ active: false, kind: null, witnessed: false, shell: false, dangerConfirmed: false }, false], [{ ...held, kind: 'firejail', witnessed: false, dangerConfirmed: true }, false], [undefined, false]]
   for (const [sandbox, may] of cases) {
     const t = guest()
     await t.send(8, JSON.stringify({ watchers: [], you: { scope: 'input', until: SECONDS + 60 }, state: 'full', reason: '', ...(sandbox ? { sandbox } : {}) }))

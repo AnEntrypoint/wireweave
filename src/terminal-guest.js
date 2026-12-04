@@ -4,7 +4,7 @@ import { createTerminalFilter } from './terminal-filter.js'
 import { createDataSession } from './data.js'
 import { TERMINAL_FRAME as FRAME, challengeAnswerFor, guestPassFor, readWatchers, roomForHost } from './capabilities/guest.js'
 import { contentOf } from './capabilities/records.js'
-import { isContained } from './capabilities/pairing.js'
+import { mayType } from './capabilities/pairing.js'
 
 const NAMESPACE = 'sharesies'
 const JOIN_MS = 30000
@@ -68,7 +68,7 @@ export class TerminalGuest extends EventTarget {
     }
   }
 
-  get canType() { return this.state === 'live' && this.view?.you.scope === 'input' && this.view.state === 'full' && isContained(this.view.sandbox) }
+  get canType() { return this.state === 'live' && this.view?.you.scope === 'input' && this.view.state === 'full' && mayType(this.view.sandbox) }
 
   input(text) {
     if (!this.canType) return false
