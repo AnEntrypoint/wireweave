@@ -52,6 +52,7 @@ export class RemoteSigner extends EventTarget {
     this.auth.extension = this._shim(signer);
     await this.auth.loginWithExtension();
     if (this.storage) this.storage.setItem(STORE_KEY, JSON.stringify({ sk: b2hex(clientSk), pk, bp: { pubkey: bp.pubkey, relays: bp.relays || [], secret: bp.secret || null } }));
+    this.auth.chooseSigner('remote');
     this._emit('connected', { pubkey: pk });
     return pk;
   }
@@ -86,7 +87,8 @@ export class RemoteSigner extends EventTarget {
 
   async restore() {
     const saved = this._saved();
-    if (!saved || this.auth.pubkey) return false;
+    // A key or an extension chosen since replaces the remote signer.
+    if (!saved || this.auth.pubkey || this.auth.signerChoice() === 'extension' || this.storage.getItem('zn_sk') || this.storage.getItem('zn_sk_enc')) return false;
     const sk = hex2b(saved.sk);
     const signer = this.nip46.BunkerSigner.fromBunker(sk, saved.bp, { onauth: (url) => this._emit('auth', { url }) });
     this.signer = signer;

@@ -3,6 +3,8 @@ import { safeSetItem } from './safe-storage.js';
 const b2hex = (bytes) => Array.from(bytes).map(b => b.toString(16).padStart(2, '0')).join('');
 const ENC_KEY = 'zn_sk_enc';
 const IDENTITIES_KEY = 'zn_identities';
+// Which kind of signer this person chose, never a key or a secret.
+const SIGNER_KEY = 'zn_signer';
 const MIN_PASSPHRASE = 8;
 const SCRYPT_LOG_N = 16;
 const yieldToUi = () => new Promise((resolve) => setTimeout(resolve, 0));
@@ -94,9 +96,17 @@ export class NostrAuth extends EventTarget {
 
     this.storage?.removeItem('zn_sk');
     this.storage?.removeItem('zn_pk');
+    this.chooseSigner('extension');
     this._emit('login', { pubkey: pk });
     return pk;
   }
+
+  chooseSigner(kind) {
+    if (this.storage) safeSetItem(this.storage, this, SIGNER_KEY, kind);
+  }
+
+  // Someone who chose a signer is never given a new key in its place: the host asks that signer again.
+  signerChoice() { return this.storage?.getItem(SIGNER_KEY) || null; }
 
   async sign(eventTemplate) {
     // An event signed with our own key is not verified again. Schnorr verification costs about as much
@@ -220,6 +230,7 @@ export class NostrAuth extends EventTarget {
     this.pubkey = pk;
     this.locked = true;
     if (!this.storage) return;
+    this.storage.removeItem(SIGNER_KEY);
     this.storage.setItem(ENC_KEY, encrypted);
     this.storage.setItem('zn_pk', pk);
     this.storage.removeItem('zn_sk');
@@ -227,6 +238,7 @@ export class NostrAuth extends EventTarget {
 
   logout() {
     this.locked = false;
+    this.storage?.removeItem(SIGNER_KEY);
     this.storage?.removeItem(ENC_KEY);
     this.storage?.removeItem('zn_sk');
     this.storage?.removeItem('zn_pk');
@@ -265,6 +277,7 @@ export class NostrAuth extends EventTarget {
     this.pubkey = pk;
     this.locked = false;
     if (!this.storage) return;
+    this.storage.removeItem(SIGNER_KEY);
     this.storage.removeItem(ENC_KEY);
     const okSk = safeSetItem(this.storage, this, 'zn_sk', b2hex(sk));
     const okPk = safeSetItem(this.storage, this, 'zn_pk', pk);
