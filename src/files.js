@@ -112,6 +112,9 @@ export const readFiles = async ({ events, server, channel, verify, refused, mayR
 export const totalBytes = (files) => files.reduce((sum, file) => sum + file.size + file.versions.reduce((s, v) => s + v.size, 0), 0);
 
 export class Files extends EventTarget {
+  isRisky(name, type) { return isRisky(name, type); }
+  renderType(name, type) { return renderType(name, type); }
+
   constructor({ relayPool, auth, policy, bans, media, audit, nostrTools, refused }) {
     super();
     Object.assign(this, { pool: relayPool, auth, policy, bans, media, audit, nostrTools, refusedEvent: refused });
