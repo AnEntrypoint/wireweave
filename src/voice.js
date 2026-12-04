@@ -9,6 +9,7 @@ import { deriveRoomId } from './voice-room-id.js';
 import { SPEAKER_ACTIVE_RMS, frameRms, isActive, stepSpeaking, meterLevel } from './voice-activity.js';
 import { DC_CHUNK_MAX, encodeJson, encodeBytes, decodeFrame, beginSegment, addSegmentPart, finishSegment } from './voice-segment-frames.js';
 import { PEER_STALE_MS, PRESENCE_LAPSE_MS, HUB_CONTRADICT_MS, HUB_UNCONNECTED_MS, buildLiveSet, ownClaim, pickHub, hubContradicted, reelectDelayMs, holdsDisconnectedHub } from './hub-election.js';
+import { presenceMark, outOfOrder } from './presence-order.js';
 import { STABLE_HUB_BAN_MS, STABLE_HUB_HOLD_MS, STALL_GAP_MS, STALL_GRACE_MS, linkOf, noteHeartbeat, noteTransport, transportBytes, silenceMs, thresholdMs, linkAlive } from './hub-liveness.js';
 
 
@@ -79,6 +80,7 @@ export class VoiceSession extends EventTarget {
     this.heartbeat = null; this.joinTs = 0;
     this.muted = false; this.deafened = false;
     this.serverMuted = false; this.serverDeafened = false; this._movedAt = 0; this._kickSeen = 0;
+    this._presenceOrder = new Map();
     this.sfu = { mode: 'mesh', hub: null, hubLostAt: null, electionTimer: null, statsInterval: null, actor: null, seen: new Map(), suspect: new Map(), pubkeyByShortId: new Map(), routeTimer: null, routeFor: null, myClass: undefined };
     this.retrySchedule = {};
     this._epoch = 0;
@@ -351,6 +353,7 @@ export class VoiceSession extends EventTarget {
       buildClipBus(this);
       this.actor.send({ type: 'connected' });
       this._subscribeSignals();
+      this._presenceOrder.clear();
       this._subscribePresence();
       this._subscribeQuality();
       this._joinTs = Date.now();
@@ -953,6 +956,9 @@ export class VoiceSession extends EventTarget {
     if (event.pubkey === this.auth.pubkey) return;
     let data; try { data = JSON.parse(event.content); } catch { return; }
     if (Date.now() - (data.ts || 0) > PRESENCE_LIVE_MS) return;
+    const mark = presenceMark(event, data);
+    if (outOfOrder(this._presenceOrder.get(event.pubkey), mark)) return;
+    this._presenceOrder.set(event.pubkey, mark);
     const shortId = 'nostr-' + event.pubkey.slice(0, 12);
     const prev = this.sfu.seen.get(event.pubkey);
     if (data.action !== 'leave' && prev && (data.ts || 0) < prev.ts) return;
@@ -1108,6 +1114,8 @@ export class VoiceSession extends EventTarget {
     pc.onicegatheringstatechange = () => { this._dbg('gather', { peer: peerPubkey.slice(0, 6), state: pc.iceGatheringState }); if (pc.iceGatheringState === 'complete') { if (peer.iceTimer) { clearTimeout(peer.iceTimer); peer.iceTimer = null; } if (peer.pendingCandidates.length) this._publishSignal(peerPubkey, 'ice', peer.pendingCandidates.splice(0)); } };
     pc.onconnectionstatechange = () => {
       this._dbg('conn', { peer: peerPubkey.slice(0, 6), state: pc.connectionState });
+      // A connection that was replaced still reports its own end (outside browsers, after close()); the new one is not its to close.
+      if (this.peers.get(peerPubkey) !== peer) return;
       if (pc.connectionState === 'connected') {
         peer.failCount = 0; this._cancelReconnect(peerPubkey);
         if (peer.hubTimer) { clearTimeout(peer.hubTimer); peer.hubTimer = null; }

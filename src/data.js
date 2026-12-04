@@ -1,5 +1,6 @@
 import { replaceableTs } from './dtag.js';
 import { fragment, Reassembler, MTU_DEFAULT } from './frame.js';
+import { presenceMark, outOfOrder } from './presence-order.js';
 
 // No relay (TURN) server is bundled: the shared public ones granted nothing when measured (2026-12-04).
 const DEFAULT_ICE_SERVERS = [
@@ -42,6 +43,7 @@ export class DataSession extends EventTarget {
     this.room = ''; this.roomId = '';
     this.peers = new Map(); this.participants = new Map();
     this.heartbeat = null; this.joinTs = 0;
+    this.sessionStart = 0; this.presenceSeen = new Map();
     this.retrySchedule = {};
     this.displayName = '';
 
@@ -66,6 +68,8 @@ export class DataSession extends EventTarget {
     this.room = room;
     this.displayName = displayName;
     this.joinTs = Math.floor(Date.now() / 1000);
+    this.sessionStart = Date.now();
+    this.presenceSeen.clear();
     try {
       this.roomId = await deriveRoomId(this.namespace, room);
       this.participants.clear();
@@ -155,7 +159,7 @@ export class DataSession extends EventTarget {
     const signed = await this.auth.sign({
       kind: 30078, created_at: replaceableTs('wireweave-data:' + this.roomId),
       tags: [['d', 'wireweave-data:' + this.roomId], ['action', action], ['room', this.room], ['ns', this.namespace]],
-      content: JSON.stringify({ action, name: this.displayName, room: this.room, ts: Date.now() })
+      content: JSON.stringify({ action, name: this.displayName, room: this.room, ts: Date.now(), since: this.sessionStart })
     });
     this.pool.publish(signed);
   }
@@ -182,6 +186,9 @@ export class DataSession extends EventTarget {
     if (event.pubkey === this.auth.pubkey) return;
     let data; try { data = JSON.parse(event.content); } catch { return; }
     if (Date.now() - (data.ts || 0) > PRESENCE_EXPIRY) return;
+    const mark = presenceMark(event, data);
+    if (outOfOrder(this.presenceSeen.get(event.pubkey), mark)) return;
+    this.presenceSeen.set(event.pubkey, mark);
     const shortId = 'nostr-' + event.pubkey.slice(0, 12);
     if (data.action === 'leave') { this.participants.delete(shortId); this._closePeer(event.pubkey); }
     else if (!this.participants.has(shortId)) {
@@ -226,6 +233,8 @@ export class DataSession extends EventTarget {
       }
     };
     pc.onconnectionstatechange = () => {
+      // A connection that was replaced still reports its own end (outside browsers, after close()); the new one is not its to close.
+      if (this.peers.get(peerPubkey) !== peer) return;
       if (pc.connectionState === 'connected') {
         peer.failCount = 0; this._cancelReconnect(peerPubkey);
         if (fsmActor.getSnapshot().can({ type: 'recv_answer' })) fsmActor.send({ type: 'recv_answer' });
@@ -306,6 +315,9 @@ export class DataSession extends EventTarget {
     const from = event.pubkey; if (from === this.auth.pubkey) return;
     let data; try { data = JSON.parse(event.content); } catch { return; }
     if (!data?.type) return;
+    // A relay hands a session that started again the signals of the one before: they name the session they were for.
+    if (data.peerSince && data.peerSince !== this.sessionStart) return;
+    if (data.since && data.since < (this.presenceSeen.get(from)?.since || 0)) return;
     if (!this.peers.has(from)) this._maybeConnect(from);
     const peer = this.peers.get(from); if (!peer) return;
     const pc = peer.pc; const fsmActor = peer.fsm;
@@ -338,7 +350,7 @@ export class DataSession extends EventTarget {
     const signed = await this.auth.sign({
       kind: 30078, created_at: replaceableTs(d),
       tags: [['d', d], ['p', toPubkey], ['r', this.roomId]],
-      content: JSON.stringify({ type, data })
+      content: JSON.stringify({ type, data, since: this.sessionStart, peerSince: this.presenceSeen.get(toPubkey)?.since || undefined })
     });
     this.pool.publish(signed);
   }
