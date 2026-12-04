@@ -1,5 +1,5 @@
 // A printed command runs on the sharer's machine, so it names a release tag and never a branch.
-export const SHARESIES_TAG = 'v2.0.8';
+export const SHARESIES_TAG = 'v2.0.9';
 export const SHARESIES_RUN_COMMAND = 'npx github:AnEntrypoint/sharesies#' + SHARESIES_TAG;
 
 // The name goes inside double quotes in a shell: what means something there is left out.
