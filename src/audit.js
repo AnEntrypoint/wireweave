@@ -13,7 +13,7 @@ export const AUDIT_TYPES = Object.freeze({
   ban: 'ban', unban: 'ban', 'server-kick': 'ban', timeout: 'timeout', 'timeout-lifted': 'timeout', mute: 'mute', unmute: 'mute',
   'voice-disconnect': 'kick', 'voice-moderate': 'voice-moderate', nickname: 'nicknames', role: 'manage-roles', 'role-deleted': 'manage-roles',
   'member-roles': 'manage-roles', 'channel-permissions': 'manage-roles', rules: 'owner', admit: 'admit', refuse: 'admit',
-  'message-deleted': 'manage-messages', 'report-resolved': 'manage-messages', 'bot-granted': 'cap-host:bot', 'bot-revoked': 'cap-host:bot',
+  'message-deleted': 'manage-messages', 'file-removed': 'manage-messages', 'report-resolved': 'manage-messages', 'bot-granted': 'cap-host:bot', 'bot-revoked': 'cap-host:bot',
   'bot-started': 'bot', 'bot-stopped': 'bot', 'bot-refused': 'bot', 'bot-limited': 'bot'
 });
 export const BOT_ENTRIES_PER_MINUTE = 6;

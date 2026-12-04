@@ -25,6 +25,7 @@ import { createEvents } from './events.js';
 import { createPolls } from './polls.js';
 import { createSettings } from './settings.js';
 import { createMedia } from './media.js';
+import { createFiles } from './files.js';
 import { createPages } from './pages.js';
 import { createDM } from './dm.js';
 import { createDataSession } from './data.js';
@@ -132,6 +133,8 @@ export const createWireweave = ({
   unread.gate = (serverId, channelId, event) => chat._refuses(serverId, channelId, event) || bans.botRefuses(serverId, channelId, event.pubkey, event.created_at);
   policy.addEventListener('updated', () => { chat.pruneRefused(); chat.repace(); reactions.refresh(); forum.refresh(); });
   const audit = createAudit({ relayPool: pool, auth, policy, nostrTools });
+  const files = createFiles({ relayPool: pool, auth, policy, bans, media, audit, nostrTools, refused: (sid, cid, event) => chat._refuses(sid, cid, event) });
+  policy.addEventListener('updated', () => files.dispatchEvent(new CustomEvent('changed', { detail: {} })));
   bans.audit = audit; roles.audit = audit; invites.audit = audit; chat.audit = audit;
   const automod = createAutoMod({ relayPool: pool, auth, policy, bans, invites, audit });
   const remote = nip46 ? createRemoteSigner({ auth, nostrTools, nip46, storage }) : null;
@@ -230,7 +233,7 @@ export const createWireweave = ({
   };
 
   const api = {
-    dmFile, voiceSettings, voiceVideo, voiceQuality, mentions, privateSessions, pool, auth, fsm, message, bans, roles, policy, invites, audit, automod, ice: { parseTurnList, useTurnServers, turnServersInUse, probeRelay }, settings, pages, media, channels, servers, chat, reactions, mutes, unread, forum, pins, selfRoles, presence, soundboard, membership, events, polls, account, remote, modules,
+    files, dmFile, voiceSettings, voiceVideo, voiceQuality, mentions, privateSessions, pool, auth, fsm, message, bans, roles, policy, invites, audit, automod, ice: { parseTurnList, useTurnServers, turnServersInUse, probeRelay }, settings, pages, media, channels, servers, chat, reactions, mutes, unread, forum, pins, selfRoles, presence, soundboard, membership, events, polls, account, remote, modules,
     get voice() { return voice; },
     ensureVoice,
     get dm() { return dm; },
