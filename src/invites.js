@@ -2,7 +2,7 @@ import { dtag, replaceableTs } from './dtag.js';
 import { resolve, ownerOf, POLICY_KIND } from './policy/resolve.js';
 import { decide, filters, admissionTag } from './policy/decide.js';
 import { KEEP_MAX } from './policy/admission.js';
-import { FUTURE_SKEW_S } from './policy/bits.js';
+import { FUTURE_SKEW_S, cleanBits } from './policy/bits.js';
 
 const FETCH_MS = 6000;
 const LIMIT = 500;
@@ -144,6 +144,10 @@ export class Invites {
     const signed = await this.auth.sign({ kind: POLICY_KIND, created_at: replaceableTs(), tags: [['d', d], ['s', serverId]], content: JSON.stringify(body) });
     if (!await this.pool.publishAndWait(signed)) throw new Error('no relay accepted it');
     this.policy.ingest(serverId, signed);
+  }
+
+  setEveryone(serverId, bits) {
+    return this._setRules(serverId, (rules, now) => ({ ...rules, everyone: cleanBits(bits), everyoneSince: now }));
   }
 
   setScreening(serverId, on) {
