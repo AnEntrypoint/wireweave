@@ -855,7 +855,7 @@ export class VoiceSession extends EventTarget {
     const signed = await this.auth.sign({
       kind: 30078, created_at: replaceableTs(),
       tags: [['d', 'zellous-voice:' + this.roomId], ['action', action], ['channel', this.channelName], ['server', this.serverId], ['s', this.serverId]],
-      content: JSON.stringify({ action, name: this.displayName, channel: this.channelName, muted: !!this.userMuted, ts: Date.now(), capScores, reflexive, uplinkKbps, uplinkClass, hub: this._sfuOwnClaim(), ...(this._isHub() ? { hubQuality: this._hubConfig() } : {}), ...(this.stableRelay ? { stableRelay: true } : {}), ...(this.bridge ? { bridge: true } : {}), ...(this._localSpeaking ? { speaking: true } : {}) })
+      content: JSON.stringify({ action, name: this.displayName, channel: this.channelName, muted: !!this.userMuted, ts: Date.now(), since: this._joinTs, capScores, reflexive, uplinkKbps, uplinkClass, hub: this._sfuOwnClaim(), ...(this._isHub() ? { hubQuality: this._hubConfig() } : {}), ...(this.stableRelay ? { stableRelay: true } : {}), ...(this.bridge ? { bridge: true } : {}), ...(this._localSpeaking ? { speaking: true } : {}) })
     });
     this.pool.publish(signed);
   }
@@ -947,9 +947,11 @@ export class VoiceSession extends EventTarget {
     const shortId = 'nostr-' + event.pubkey.slice(0, 12);
     const prev = this.sfu.seen.get(event.pubkey);
     if (data.action !== 'leave' && prev && (data.ts || 0) < prev.ts) return;
-    const reborn = data.action === 'join' && !!prev && (data.ts || 0) > prev.ts;
+    // `since` names the sender's session, so a restart is seen even when its join announcement is lost.
+    const since = typeof data.since === 'number' ? data.since : 0;
+    const reborn = !!prev && data.action !== 'leave' && ((data.action === 'join' && (data.ts || 0) > prev.ts) || (!!since && !!prev.since && since > prev.since));
     if (data.action === 'leave') { this.sfu.seen.delete(event.pubkey); this.sfu.suspect.delete(event.pubkey); }
-    else this.sfu.seen.set(event.pubkey, { at: Date.now() - Math.min(Math.max(0, Date.now() - (data.ts || 0)), PRESENCE_LIVE_MS), claim: data.hub || null, cls: typeof data.uplinkClass === 'number' ? data.uplinkClass : 0, stable: data.stableRelay === true, bridge: data.bridge === true, quality: data.hubQuality && typeof data.hubQuality.bitrateKbps === 'number' ? { bitrateKbps: data.hubQuality.bitrateKbps, stereo: data.hubQuality.stereo !== false, fec: data.hubQuality.fec !== false, source: data.hubQuality.source === 'admin' ? 'admin' : 'hub' } : null, ts: data.ts || 0, joinTs: data.action === 'join' ? (data.ts || 0) : (prev ? prev.joinTs : 0) });
+    else this.sfu.seen.set(event.pubkey, { at: Date.now() - Math.min(Math.max(0, Date.now() - (data.ts || 0)), PRESENCE_LIVE_MS), claim: data.hub || null, cls: typeof data.uplinkClass === 'number' ? data.uplinkClass : 0, stable: data.stableRelay === true, bridge: data.bridge === true, quality: data.hubQuality && typeof data.hubQuality.bitrateKbps === 'number' ? { bitrateKbps: data.hubQuality.bitrateKbps, stereo: data.hubQuality.stereo !== false, fec: data.hubQuality.fec !== false, source: data.hubQuality.source === 'admin' ? 'admin' : 'hub' } : null, ts: data.ts || 0, since: since || (prev ? prev.since : 0), joinTs: data.action === 'join' ? (data.ts || 0) : reborn ? since : (prev ? prev.joinTs : 0) });
     if (reborn) this._sfuReborn(event.pubkey);
     this._noteRoomQuality();
     if (data.capScores || data.uplinkKbps != null) {
@@ -970,7 +972,7 @@ export class VoiceSession extends EventTarget {
     else if (!this.participants.has(shortId)) {
       this.participants.set(shortId, { identity: data.name || event.pubkey.slice(0, 8), isSpeaking: false, isMuted: false, isLocal: false, hasVideo: false, connectionQuality: 'connecting' });
       this.sfu.pubkeyByShortId.set(shortId, event.pubkey);
-      this._sfuMaybeElect();
+      if (data.stableRelay === true) this._sfuElect(); else this._sfuMaybeElect();
       this._maybeConnect(event.pubkey);
     } else {
       if (!this.sfu.pubkeyByShortId.has(shortId)) this.sfu.pubkeyByShortId.set(shortId, event.pubkey);
