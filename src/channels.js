@@ -5,6 +5,7 @@ import { hexChannelId } from './channel-hex.js';
 import { mayPublishBridgeChannels } from './policy/decide.js';
 import { ownerOf } from './policy/resolve.js';
 import { mayList } from './policy/listing.js';
+import { PRIVATE_TYPE } from './private-session.js';
 import { MEMBER_THREAD_PARENTS, THREADS_PER_AUTHOR, THREAD_NAME_MAX, applyThreadEvent, composeThreads, emptyThreadStore, newThreadId, threadFilter, threadTag } from './channel-threads.js';
 
 const CHANNELS_EOSE_WAIT_MS = 4000;
@@ -33,6 +34,7 @@ export class Channels extends EventTarget {
     this._threadStores = new Map();
     this._threadTimer = null;
     this.serverId = ''; this.channels = []; this.categories = [];
+    this.sealedName = () => '';
     this.loaded = false;
     this._known = new Map();
   }
@@ -107,7 +109,7 @@ export class Channels extends EventTarget {
     });
     this.policy?.setParents(this.serverId, new Map(composed.filter((c) => c.parentChannelId).map((c) => [c.id, c.parentChannelId])));
     if (this.serverId) this._noteChannels(this.serverId, composed);
-    return this._listable(composed);
+    return this._listable(composed.map((c) => (c.type === PRIVATE_TYPE ? { ...c, restricted: true, name: this.sealedName(this.serverId, c.id) || 'private-channel' } : c)));
   }
 
   _ingestBridge(serverId, event) {
@@ -157,7 +159,7 @@ export class Channels extends EventTarget {
   canCreateThread(parentId) {
     const me = this.auth.pubkey;
     const parent = this.channels.find((c) => c.id === parentId);
-    if (!me || !this.serverId || !parent || parent.parentChannelId) return false;
+    if (!me || !this.serverId || !parent || parent.parentChannelId || parent.type === PRIVATE_TYPE) return false;
     if (this.bans && (this.bans.isBanned(this.serverId, me) || this.bans.isTimedOut(this.serverId, me) || this.bans.isMuted(this.serverId, parentId, me) || !this.bans.can(this.serverId, me, 'thread', parentId))) return false;
     return this._isStaff(me) || MEMBER_THREAD_PARENTS.has(parent.type);
   }
@@ -264,7 +266,7 @@ export class Channels extends EventTarget {
 
   async _publish() {
     if (!this.isOwner()) return;
-    const listed = this._base();
+    const listed = this._base().map((c) => { if (c.type !== PRIVATE_TYPE) return c; const { name, topic, ...entry } = c; return entry; });
     const categories = this._ownCategories();
     const signed = await this.auth.sign({
       kind: 30078, created_at: replaceableTs(),
@@ -297,11 +299,24 @@ export class Channels extends EventTarget {
     return created;
   }
 
+  // The list says nothing about a private channel but that it is one: its name travels inside the key wraps.
+  async createPrivate({ id, categoryId = null, history = false }) {
+    if (!this.isOwner()) throw new Error('owner only');
+    const prev = [this.channels, this.categories];
+    const created = { id, type: PRIVATE_TYPE, restricted: true, categoryId, position: this._base().length, ...(history ? { history: true } : {}) };
+    this.channels = this._compose([...(this._listed || this._base()), created]);
+    this._listed = [...(this._listed || []), created];
+    await this._publishOrRevert(prev);
+    this._emit('updated', { channels: this.channels, categories: this.categories });
+    return created;
+  }
+
   async rename(id, name) {
     name = (name || '').trim();
     if (!name) throw new Error('channel name cannot be empty');
     this._requireOwn(id);
     const target = this.channels.find(c => c.id === id);
+    if (target?.type === PRIVATE_TYPE) throw new Error('A private channel cannot be renamed yet');
     if (!this.isOwner()) {
       if (target?.createdBy) return this.moderateThread(id, { name });
       throw new Error('owner only');

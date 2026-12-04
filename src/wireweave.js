@@ -39,6 +39,8 @@ import { createAccount } from './account.js';
 import { createRemoteSigner } from './remote-signer.js';
 import { createSoundboard } from './soundboard.js';
 import * as modules from './modules/index.js';
+import { CHANNEL_ID, PRIVATE_TYPE, createPrivateSessions } from './private-session.js';
+import { mayHold } from './private.js';
 
 export const createWireweave = ({
   nostrTools,
@@ -105,12 +107,25 @@ export const createWireweave = ({
     getNick: (pk) => (account && servers ? account.nickFor(pk, servers.currentServerId || '') : ''),
     isServerDeleted: (sid) => !!servers && servers.isDeleted(sid)
   });
+  const entryOf = (sid, cid) => (channels.serverId === sid ? channels.channels.find((c) => c.id === cid) || null : null);
+  const privateSessions = createPrivateSessions({ relayPool: pool, auth, policy, nostrTools, healthy: () => bans.goodAsOf() === null, channelEntry: entryOf });
+  // A channel whose entry has not arrived is treated as private if its id is shaped like one: nothing leaves in the clear by being early.
+  const isPrivate = (sid, cid) => { const entry = entryOf(sid, cid); return entry ? entry.type === PRIVATE_TYPE : CHANNEL_ID.test(cid || ''); };
+  chat.sealed = (sid, cid) => (isPrivate(sid, cid) ? (CHANNEL_ID.test(cid) && privateSessions.open(sid, cid)) || false : null);
+  channels.sealedName = (sid, cid) => privateSessions.rooms.get(sid + '|' + cid)?.name || '';
+  privateSessions.addEventListener('changed', () => channels.refresh());
+  // Every private channel one is let into is opened, for its name and for the key duty of whoever hands keys out.
+  channels.addEventListener('updated', () => {
+    const sid = channels.serverId;
+    for (const c of channels.channels) if (c.type === PRIVATE_TYPE && CHANNEL_ID.test(c.id) && auth.pubkey && mayHold(policy.state(sid), auth.pubkey, c.id)) privateSessions.open(sid, c.id);
+  });
   reactions.gate = (targetId, pubkey, atSec) => {
     const { serverId, channelId } = chat.getChannelContext();
     return !!channelId && chat.messages.some((m) => m.id === targetId) && bans.refuses(serverId, channelId, pubkey, 'react', atSec);
   };
   media.gate = (serverId, channelId) => !!serverId && ['send', 'upload'].some((bit) => bans.refuses(serverId, channelId, auth.pubkey, bit));
   media.pace = (serverId, channelId) => chat.slowmodeWaitMs(serverId, channelId);
+  media.sealed = (serverId, channelId) => !!serverId && isPrivate(serverId, channelId);
   media.posted = (serverId, channelId) => chat.notePost(serverId, channelId);
   media.signPost = (serverId, channelId, template) => chat._signPost(serverId, channelId, template);
   forum.gate = (serverId, channelId, pubkey, atSec) => bans.refuses(serverId, channelId, pubkey, 'send', atSec) || bans.botRefuses(serverId, channelId, pubkey, atSec);
@@ -215,7 +230,7 @@ export const createWireweave = ({
   };
 
   const api = {
-    dmFile, voiceSettings, voiceVideo, voiceQuality, mentions, pool, auth, fsm, message, bans, roles, policy, invites, audit, automod, ice: { parseTurnList, useTurnServers, turnServersInUse, probeRelay }, settings, pages, media, channels, servers, chat, reactions, mutes, unread, forum, pins, selfRoles, presence, soundboard, membership, events, polls, account, remote, modules,
+    dmFile, voiceSettings, voiceVideo, voiceQuality, mentions, privateSessions, pool, auth, fsm, message, bans, roles, policy, invites, audit, automod, ice: { parseTurnList, useTurnServers, turnServersInUse, probeRelay }, settings, pages, media, channels, servers, chat, reactions, mutes, unread, forum, pins, selfRoles, presence, soundboard, membership, events, polls, account, remote, modules,
     get voice() { return voice; },
     ensureVoice,
     get dm() { return dm; },

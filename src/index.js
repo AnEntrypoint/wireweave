@@ -51,6 +51,7 @@ export { createFeedbackTools, feedbackToolDefinitions } from './feedback-tools.j
 export { mountFeedbackForm } from './feedback-form.js';
 export * as modules from './modules/index.js';
 export * as privateChannels from './private.js';
+export { PrivateSessions, createPrivateSessions, cipherFor, PRIVATE_TYPE } from './private-session.js';
 export * as botPairing from './bot-pairing.js';
 export * from './vad/index.js';
 export { ThreadScheduler, createThreadScheduler, createVoiceThread, bindVoiceThread, createBlobPlayer, LANE_STATES, parseKeptClipEvent, keptClipsFromEvents, verifyKeptClips, buildKeepTags, THREAD_MODES, VOICE_THREAD_TYPE } from './modules/voice-thread.js';

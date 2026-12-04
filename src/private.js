@@ -144,7 +144,7 @@ export const rosterOf = ({ epoch, key, nostrTools }) => [...new Set(epoch.record
 
 const latestOf = (epochs) => (epochs.size ? epochs.get(Math.max(...epochs.keys())) : null);
 
-export function keyPlan({ epochs, held, state, channel, candidates, nostrTools, now }) {
+export function keyPlan({ epochs, held, state, channel, candidates, nostrTools, now, history = false }) {
   const latest = latestOf(epochs);
   const allowed = recipientsFor({ state, channel, candidates });
   if (!latest) return { rotate: 'first', n: 1, wrap: allowed };
@@ -152,9 +152,11 @@ export function keyPlan({ epochs, held, state, channel, candidates, nostrTools, 
   if (!mine) return { rotate: null, n: latest.n, wrap: [], missing: true };
   const roster = rosterOf({ epoch: latest, key: mine.key, nostrTools });
   const gone = roster.filter((p) => !mayHold(state, p, channel));
-  const reason = gone.length ? 'removed' : seconds(now) - latest.made >= ROTATE_AFTER_S ? 'age' : null;
+  const added = allowed.filter((p) => !roster.includes(p));
+  // The current key opens everything posted under it, so a newcomer who is to read nothing earlier gets a new one.
+  const reason = gone.length ? 'removed' : seconds(now) - latest.made >= ROTATE_AFTER_S ? 'age' : added.length && !history ? 'joined' : null;
   if (reason) return { rotate: reason, n: latest.n + 1, wrap: allowed };
-  return { rotate: null, n: latest.n, wrap: allowed.filter((p) => !roster.includes(p)), roster };
+  return { rotate: null, n: latest.n, wrap: added, roster };
 }
 
 export function sendCheck({ epochs, held, state, channel, me, healthy, nostrTools, now }) {

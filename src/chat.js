@@ -4,6 +4,7 @@ import { hexChannelId } from './channel-hex.js';
 import { watchServer } from './server-search.js';
 import { Deletions } from './deletions.js';
 import { safeImageUrl } from './account.js';
+import { loadSealed, sendSealed } from './chat-sealed.js';
 const BRIDGE_TAG = 'zdb-bridge';
 const BRIDGE_USER_PREFIX = 'zdb-user:';
 const safeDecode = (s) => { try { return decodeURIComponent(s); } catch { return s; } };
@@ -55,6 +56,8 @@ export const applyEdits = (list) => list.filter((m) => !list.some((e) => e !== m
 export class Chat extends EventTarget {
   constructor({ relayPool, auth, getChannelContext = () => ({ channelId: null, serverId: '' }), isAdmin = () => false, isRoleOf = () => 'member', mayRemove, bans = null, mutes = null, getEventHash = null, powDifficulty = 0, getNick = null, isServerDeleted = () => false }) {
     super();
+    // null for an ordinary channel; the room of a private one, or false when this identity can open none.
+    this.sealed = () => null;
     if (!relayPool || !auth) throw new Error('Chat: relayPool + auth required');
     this.pool = relayPool; this.auth = auth;
     this.getChannelContext = getChannelContext; this.isAdmin = isAdmin; this.isRoleOf = isRoleOf; this.isServerDeleted = isServerDeleted;
@@ -210,6 +213,8 @@ export class Chat extends EventTarget {
     }
     this._sendTimes.push(Date.now());
     this.notePost(serverId, channelId);
+    const room = this.sealed(serverId, channelId);
+    if (room !== null) return sendSealed(this, { room, serverId, channelId, text: trimmed, reply: replyTo?.id || null });
     const chanHex = await hexChannelId(channelId, serverId);
     const tags = [['e', chanHex, '', 'root']];
     if (replyTo?.id) tags.push(['e', replyTo.id, '', 'reply']);
@@ -244,6 +249,7 @@ export class Chat extends EventTarget {
     if (!this.auth.isLoggedIn() || !serverId || !channelId) return;
     if (this.isServerDeleted(serverId)) { this._emit('send-blocked', { reason: 'server-deleted' }); return; }
     if (this.bans?.sendRefusal(serverId, channelId, this.auth.pubkey)) return;
+    if (this.sealed(serverId, channelId) !== null) { this._emit('send-blocked', { reason: 'private-elsewhere' }); return false; }
     const trimmed = String(content || '').trim();
     if (!trimmed) return;
     const slowed = this.slowmodeWaitMs(serverId, channelId);
@@ -268,6 +274,8 @@ export class Chat extends EventTarget {
       this.pool.unsubscribe('chat-live-' + this.activeScope);
     }
     const scope = serverId && channelId && !this.isServerDeleted(serverId) ? serverId + '|' + channelId : null;
+    this._unwatchSealed?.();
+    this._unwatchSealed = null;
     this.activeScope = scope;
     this.activeChannelId = channelId;
     this._emit('channel', { channelId });
@@ -280,6 +288,8 @@ export class Chat extends EventTarget {
     this._dropped = new Set();
     this._emit('messages', { list: [] });
     if (!scope) return;
+    const room = this.sealed(serverId, channelId);
+    if (room !== null) { this.typers.clear(); return loadSealed(this, { scope, room, serverId, channelId, applyEdits }); }
     const chanHex = await hexChannelId(channelId, serverId);
     if (this.activeScope !== scope) return;
     const collected = [];
@@ -340,6 +350,14 @@ export class Chat extends EventTarget {
     if (!channelId || !serverId) throw new Error('Channels are still loading, try again in a moment');
     const chanHex = await hexChannelId(channelId, serverId);
     const originalSec = Math.floor(msg.timestamp / 1000);
+    const room = this.sealed(serverId, channelId);
+    if (room !== null) {
+      const edited = await sendSealed(this, { room, serverId, channelId, text: trimmed, reply: msg.replyTo?.id || null, edit: msg.editOf || msg.id });
+      if (!edited) return false;
+      this.pool.publish(await this.auth.sign({ kind: 5, created_at: Math.floor(Date.now() / 1000), tags: [['e', id]], content: 'replaced by an edit' }));
+      this._retire(id);
+      return edited;
+    }
     const tags = [['e', chanHex, '', 'root']];
     if (msg.replyTo?.id) tags.push(['e', msg.replyTo.id, '', 'reply']);
     tags.push(...buildMentionTags(mentions));
@@ -602,7 +620,7 @@ export class Chat extends EventTarget {
 
   async sendTyping() {
     const { serverId, channelId } = this.getChannelContext();
-    if (!this.auth.isLoggedIn() || !serverId || !channelId) return;
+    if (!this.auth.isLoggedIn() || !serverId || !channelId || this.sealed(serverId, channelId) !== null) return;
     const now = Date.now();
     if (now - this.lastTypingSent < TYPING_THROTTLE_MS) return;
     this.lastTypingSent = now;
