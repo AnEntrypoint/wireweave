@@ -4,7 +4,8 @@ const BATCH_GAP_MS = 80;
 const TRUSTED_ROLES = ['owner', 'admin'];
 
 export class Deletions {
-  constructor({ pool, isRoleOf, mayRemove = () => false }) {
+  constructor({ pool, isRoleOf, mayRemove = () => false, prefix = 'chat-deleted-' }) {
+    this.prefix = prefix;
     this.pool = pool;
     this.isRoleOf = isRoleOf;
     this.mayRemove = mayRemove;
@@ -53,7 +54,7 @@ export class Deletions {
     let left = Math.ceil(ids.length / CHUNK);
     const changed = () => { for (const w of waiting) w.onChange?.(); };
     for (let i = 0; i < ids.length; i += CHUNK) {
-      const subId = 'chat-deleted-' + (++this.serial);
+      const subId = this.prefix + (++this.serial);
       this.open.add(subId);
       const done = () => {
         if (!this.open.delete(subId)) return;
@@ -65,6 +66,9 @@ export class Deletions {
         this.pool.eoseFromAll(done, WAIT_MS));
     }
   }
+
+  // Ask again about these the next time: a removal may have been published while nobody was listening.
+  forget(ids) { for (const id of ids) this.asked.delete(id); }
 
   reset() {
     clearTimeout(this.timer);

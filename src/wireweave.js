@@ -72,6 +72,12 @@ export const createWireweave = ({
   const pages = createPages({ relayPool: pool, auth, roles });
   const media = createMedia({ relayPool: pool, auth });
   const channels = createChannels({ relayPool: pool, auth, roles, bans });
+  const mayRemove = (sid, pk, msg) => {
+    const bridged = channels.bridgedChannelOf(sid, msg.channelRefs);
+    if (bridged && policy.decide(sid, pk, 'bridge-delete', { channel: bridged }).allow) return true;
+    const channel = channels.channelOf(sid, msg.channelRefs);
+    return !!channel && policy.decide(sid, pk, 'manage-messages', { channel, target: msg.userId }).allow;
+  };
   roles.addEventListener('updated', () => channels.refresh());
   bans.addEventListener('updated', () => channels.refresh());
   channels.addEventListener('bridged', () => chat.pruneDeleted());
@@ -79,7 +85,7 @@ export const createWireweave = ({
   const mutes = createMutes({ relayPool: pool, auth });
   mutes.load();
   const unread = createUnread({ relayPool: pool, auth, storage });
-  const forum = createForum({ relayPool: pool, auth });
+  const forum = createForum({ relayPool: pool, auth, isRoleOf: (sid, pk) => roles.getRole(sid, pk), mayRemove });
   const invites = createInvites({ relayPool: pool, auth, policy });
   // Events and votes follow the rules messages do (zellous docs/notes/polls-and-events.md).
   const unwelcome = (sid, cid, event) => !!bans.botOf(sid, event.pubkey) || bans.refuses(sid, cid, event.pubkey, 'view', event.created_at);
@@ -107,12 +113,7 @@ export const createWireweave = ({
     }),
     isAdmin: (sid) => roles.isAdmin(sid),
     isRoleOf: (sid, pk) => roles.getRole(sid, pk),
-    mayRemove: (sid, pk, msg) => {
-      const bridged = channels.bridgedChannelOf(sid, msg.channelRefs);
-      if (bridged && policy.decide(sid, pk, 'bridge-delete', { channel: bridged }).allow) return true;
-      const channel = channels.channelOf(sid, msg.channelRefs);
-      return !!channel && policy.decide(sid, pk, 'manage-messages', { channel, target: msg.userId }).allow;
-    },
+    mayRemove,
     bans, mutes,
     getEventHash: nostrTools.getEventHash,
     getNick: (pk) => (account && servers ? account.nickFor(pk, servers.currentServerId || '') : ''),
