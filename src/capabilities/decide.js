@@ -16,7 +16,14 @@ export function delegationState({ events, delegation, now, verify }) {
   const c = latest && contentOf(latest)
   if (latest && (!c || c.revoked || c.host !== delegation.host)) return { live: false, reason: 'the share was ended by its owner' }
   if (delegation.exp <= Math.floor(now / 1000)) return { live: false, reason: 'the share expired' }
+  if (endedByAdmin({ events, delegation, state: policyState({ events, delegation, now, verify }), now, verify })) return { live: false, reason: 'an admin ended the share' }
   return { live: true, reason: 'ok' }
+}
+
+// "End share" by an admin who is not the sharer is a block on everyone: until it is lifted there is no share,
+// not merely a share nobody may watch.
+export function endedByAdmin({ events, delegation, state, now, verify }) {
+  return collect({ events, delegation, state, now, verify }).blocks.some((b) => b.admin && b.grantee === '*' && b.author !== delegation.owner)
 }
 
 export function policyState({ events, delegation, now, verify }) {

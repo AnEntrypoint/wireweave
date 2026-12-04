@@ -1,6 +1,7 @@
 import { resolve, bitsOf } from '../policy/resolve.js'
 import { decide as permit, filters as policyFilters } from '../policy/decide.js'
 import { EVERYONE } from '../policy/bits.js'
+import { endedByAdmin } from './decide.js'
 import { CAPS, HEX64, KIND, MAX_DELEGATION_S, SKEW_S, contentOf, dTag, newestPer, required, tagOf, verified } from './records.js'
 
 export const MIN_RELAYS = 3
@@ -61,7 +62,7 @@ export function shares({ events, server, channel = null, parents = null, now, ve
   const mayHost = (delegation) => permit({ state, parents, server, channel: delegation.channel, now, subject: delegation.owner, permission: 'cap-host:' + delegation.cap }).allow
   return newestPer(mine, (e) => e.pubkey + ' ' + tagOf(e, 'd'))
     .map((event) => ({ event, delegation: readDelegation(event, { now, verify }).delegation }))
-    .filter(({ delegation }) => delegation && (channel === null || delegation.channel === channel) && mayHost(delegation))
+    .filter(({ delegation }) => delegation && (channel === null || delegation.channel === channel) && mayHost(delegation) && !endedByAdmin({ events, delegation, state, now, verify }))
     .sort((a, b) => b.delegation.createdAt - a.delegation.createdAt || (a.delegation.session < b.delegation.session ? -1 : 1))
 }
 
