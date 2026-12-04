@@ -149,7 +149,7 @@ export class Media {
 
   isMedia(url) {
     if (typeof url !== 'string') return null;
-    if (/\.(png|jpe?g|gif|webp|svg|avif|heic|heif|tiff?|bmp)(\?|$)/i.test(url)) return 'image';
+    if (/\.(png|jpe?g|gif|webp|avif|heic|heif|tiff?|bmp)(\?|$)/i.test(url)) return 'image';
     if (/\.(mp4|webm|mov|ogg|ogv|mkv|m4v|avi)(\?|$)/i.test(url)) return 'video';
     if (/\.(mp3|wav|m4a|aac|opus|oga|flac)(\?|$)/i.test(url)) return 'audio';
     return null;

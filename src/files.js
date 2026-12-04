@@ -180,6 +180,44 @@ export class Files extends EventTarget {
     return this.bans.refuses(serverId, channelId, me, 'upload') ? 'no-upload' : null;
   }
 
+  // The channel's or category's own permissions take Files away from this person: the panel is off for them there.
+  switchedOff(serverId, channelId) {
+    const state = this.policy.state(serverId);
+    const subject = this.auth.pubkey;
+    if (!subject || subject === state.owner || state.bots.has(subject)) return false;
+    const verdict = (channel) => decide({ state, subject, permission: 'upload', channel });
+    return verdict(channelId).reason === 'missing-permission' && verdict(null).allow;
+  }
+
+  // What has been added across these channels, as far as this person's own reading rule lists it.
+  async serverTotal(serverId, channelIds) {
+    const tags = new Map();
+    for (const channelId of channelIds) tags.set(await filesTag(serverId, channelId), channelId);
+    if (!tags.size) return { files: 0, bytes: 0 };
+    const events = await readAll(this.pool, { kinds: [FILE_KIND], '#t': [...tags.keys()], limit: PAGE });
+    let count = 0;
+    let bytes = 0;
+    for (const channelId of channelIds) {
+      const files = await this.read(serverId, channelId, events);
+      count += files.reduce((n, f) => n + 1 + f.versions.length, 0);
+      bytes += totalBytes(files);
+    }
+    return { files: count, bytes };
+  }
+
+  // Lists bytes already on a file server, such as an attachment posted in the channel.
+  async addFromUrl({ serverId, channelId, url, name, type = '', folder = '' }) {
+    const got = await this.media.download(url, { maxBytes: MAX_FILE_BYTES });
+    const file = new File([got.bytes], cleanName(name), { type: type || got.type });
+    return this.add({ serverId, channelId, file, folder, url });
+  }
+
+  // Anyone still holding a copy can put it back: the record names the bytes by their hash, so it stays right.
+  async restore(file, copy) {
+    if (copy.size !== file.size || !(await verifyBytes(await copy.arrayBuffer(), file.sha256))) throw new Error('That is not the same file: its bytes differ from the ones listed');
+    return this.media.upload(copy);
+  }
+
   async _publish(serverId, channelId, template) {
     const signed = await this.media._signPost(serverId, channelId, template);
     const list = this.lists.get(serverId + '|' + channelId);
@@ -220,7 +258,9 @@ export class Files extends EventTarget {
   // The bytes of a listed file, from whichever address still has the right ones.
   async bytes(file, { signal = null } = {}) {
     const failures = [];
-    for (const url of file.urls) {
+    // After the listed addresses, ask every file server for these bytes by their hash: a copy put back lands there.
+    const byHash = (this.media.servers || []).map((server) => server.replace(/\/$/, '') + '/' + file.sha256);
+    for (const url of new Set([...file.urls, ...byHash])) {
       try {
         const got = await this.media.download(url, { maxBytes: MAX_FILE_BYTES, signal });
         if (await verifyBytes(got.bytes, file.sha256)) return got.bytes;
