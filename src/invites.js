@@ -2,6 +2,7 @@ import { dtag, replaceableTs } from './dtag.js';
 import { resolve, ownerOf, POLICY_KIND } from './policy/resolve.js';
 import { decide, filters, admissionTag } from './policy/decide.js';
 import { KEEP_MAX } from './policy/admission.js';
+import { mayBeCut, readAll } from './policy/paging.js';
 import { FUTURE_SKEW_S, cleanBits } from './policy/bits.js';
 
 const FETCH_MS = 6000;
@@ -55,7 +56,14 @@ export class Invites {
     this.pool = relayPool; this.auth = auth; this.policy = policy;
   }
 
-  _fetch(wanted) {
+  async _fetch(wanted) {
+    const found = await this._ask(wanted);
+    const all = new Map(found.map((e) => [e.id, e]));
+    for (const filter of wanted) if (mayBeCut(filter, found)) for (const event of await readAll(this.pool, filter)) all.set(event.id, event);
+    return [...all.values()];
+  }
+
+  _ask(wanted) {
     return new Promise((done) => {
       const id = 'invite-collect-' + (++seq);
       const found = new Map();

@@ -2,6 +2,7 @@ import { BRIDGE, EVERYONE, MODERATION } from './bits.js';
 import { resolve, rolesOf, positionOf, bitsOf, POLICY_KIND } from './resolve.js';
 import { dtag } from '../dtag.js';
 
+const AUTHORS_PER_FILTER = 500;
 const MUTED_BITS = ['send', 'react', 'upload', 'thread', 'voice-speak', 'cap-host:terminal', 'cap-host:forward'];
 
 export const admissionTag = (server) => 'zellous-admission:' + server;
@@ -84,6 +85,10 @@ export const filters = ({ server, state = null }) => {
     { kinds: [POLICY_KIND], authors, '#s': [server], limit: 500 },
     { kinds: [POLICY_KIND], authors, '#d': [dtag('roles', server)] }
   ];
-  if (state?.rules.screening) wanted.push({ kinds: [POLICY_KIND], authors: [...state.admitted.keys()].sort(), '#t': [admissionTag(server)], limit: 2000 });
+  if (state?.rules.screening) {
+    // Only someone who may have signed an invite ticket or a decision is asked about; a key the bridge let in never does either.
+    const signers = [...state.admitted].filter(([pubkey, { by }]) => staff.has(pubkey) || !state.members.get(by)?.includes(BRIDGE)).map(([pubkey]) => pubkey).sort();
+    for (let i = 0; i < signers.length; i += AUTHORS_PER_FILTER) wanted.push({ kinds: [POLICY_KIND], authors: signers.slice(i, i + AUTHORS_PER_FILTER), '#t': [admissionTag(server)], limit: 500 });
+  }
   return wanted;
 };

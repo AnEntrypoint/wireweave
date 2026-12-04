@@ -1,6 +1,7 @@
 import { resolve, newer, ownerOf, POLICY_KIND } from './resolve.js';
 import { decide, filters } from './decide.js';
 import { FUTURE_SKEW_S } from './bits.js';
+import { mayBeCut, readAll } from './paging.js';
 
 const SETTLE_MS = 25;
 const OWNER_HISTORY = 300;
@@ -16,7 +17,7 @@ export class PolicyStore extends EventTarget {
   _entry(serverId) {
     let entry = this.servers.get(serverId);
     if (!entry) {
-      entry = { events: new Map(), state: null, holders: new Set(), asked: '', timer: null, parents: new Map(), lineage: '' };
+      entry = { events: new Map(), state: null, holders: new Set(), asked: '', timer: null, parents: new Map(), lineage: '', paged: new Set() };
       this.servers.set(serverId, entry);
     }
     return entry;
@@ -68,10 +69,27 @@ export class PolicyStore extends EventTarget {
 
   _ask(serverId, entry) {
     const wanted = [...filters({ server: serverId, state: this.state(serverId) }), { kinds: [POLICY_KIND], authors: [ownerOf(serverId)], limit: OWNER_HISTORY }];
+    this._readOlder(serverId, entry, wanted);
     const asked = JSON.stringify(wanted);
     if (asked === entry.asked) return;
     entry.asked = asked;
     this.pool.subscribe('policy-' + serverId, wanted, (event) => this.ingest(serverId, event));
+  }
+
+  // Once enough records of a question are held that the answer may have been cut, each author it names is read to the end, once.
+  _readOlder(serverId, entry, wanted) {
+    const held = [...entry.events.values()];
+    for (const filter of wanted) {
+      if (!mayBeCut(filter, held)) continue;
+      const { authors, ...question } = filter;
+      const mark = (author) => JSON.stringify(question) + author;
+      const unread = authors.filter((a) => !entry.paged.has(mark(a)));
+      if (!unread.length) continue;
+      for (const author of unread) entry.paged.add(mark(author));
+      readAll(this.pool, { ...filter, authors: unread })
+        .then((events) => { for (const event of events) this.ingest(serverId, event); })
+        .catch((e) => this.dispatchEvent(new CustomEvent('read-failed', { detail: { serverId, message: String(e?.message || e) } })));
+    }
   }
 
   subscribe(serverId, holder) {
@@ -85,6 +103,7 @@ export class PolicyStore extends EventTarget {
     const entry = this.servers.get(serverId);
     if (!entry?.holders.delete(holder) || entry.holders.size) return;
     entry.asked = '';
+    entry.paged.clear();
     this.pool.unsubscribe('policy-' + serverId);
   }
 }
