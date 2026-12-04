@@ -403,6 +403,7 @@ export class Chat extends EventTarget {
     if (!isAuthor && !this.canModerate(serverId, msg)) throw new Error('Cannot delete: not author or admin');
     const signed = await this.auth.sign({ kind: 5, created_at: Math.floor(Date.now() / 1000), tags: [['e', id]], content: 'deleted' });
     this.pool.publish(signed);
+    if (!isAuthor) this.audit?.record(serverId, 'message-deleted', { subject: msg.userId, channel: this.activeChannelId });
     (this.deletedIds = this.deletedIds || new Set()).add(id);
     this.messages = this.messages.filter(m => m.id !== id);
     this._emit('messages', { list: this.messages });

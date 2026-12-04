@@ -130,10 +130,11 @@ export class Invites {
   async admit(serverId, joiner, admitted = true) {
     if (!this.policy.decide(serverId, this.auth.pubkey, 'admit').allow) throw new Error('you do not have permission to let people in here');
     await this._admitting(serverId, joiner, { admitted });
+    this.audit?.record(serverId, admitted ? 'admit' : 'refuse', { subject: joiner });
   }
 
   // Rules are one replaceable event: every change carries the rest forward, and each setting keeps the date it began.
-  async _setRules(serverId, change) {
+  async _setRules(serverId, change, said = null) {
     if (this.auth.pubkey !== ownerOf(serverId)) throw new Error('only the owner changes the server rules');
     const { policy } = await this._screen(serverId);
     const d = dtag('rules', serverId);
@@ -144,14 +145,15 @@ export class Invites {
     const signed = await this.auth.sign({ kind: POLICY_KIND, created_at: replaceableTs(), tags: [['d', d], ['s', serverId]], content: JSON.stringify(body) });
     if (!await this.pool.publishAndWait(signed)) throw new Error('no relay accepted it');
     this.policy.ingest(serverId, signed);
+    if (said) this.audit?.record(serverId, 'rules', said);
   }
 
   setEveryone(serverId, bits) {
-    return this._setRules(serverId, (rules, now) => ({ ...rules, everyone: cleanBits(bits), everyoneSince: now }));
+    return this._setRules(serverId, (rules, now) => ({ ...rules, everyone: cleanBits(bits), everyoneSince: now }), { detail: 'everyone may: ' + (cleanBits(bits).join(' ') || 'nothing') });
   }
 
   setScreening(serverId, on) {
-    return this._setRules(serverId, ({ screening, ...rest }, now) => (on ? { ...rest, screening: screening || { since: now } } : rest));
+    return this._setRules(serverId, ({ screening, ...rest }, now) => (on ? { ...rest, screening: screening || { since: now } } : rest), { detail: 'join screening ' + (on ? 'on' : 'off') });
   }
 
   setSlowmode(serverId, channelId, seconds) {
@@ -161,7 +163,7 @@ export class Invites {
       if (seconds > 0) { slowmodeSince[channelId] = slowmode[channelId] ? slowmodeSince[channelId] || now : now; slowmode[channelId] = seconds; }
       else { delete slowmode[channelId]; delete slowmodeSince[channelId]; }
       return { ...rules, slowmode, slowmodeSince };
-    });
+    }, { channel: channelId, detail: seconds > 0 ? 'slowmode ' + seconds + ' s' : 'slowmode off' });
   }
 
   requestFilters(serverIds) { return [{ kinds: [POLICY_KIND], '#t': serverIds.map(tagOf), limit: LIMIT }]; }

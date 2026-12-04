@@ -82,6 +82,7 @@ export class Roles extends EventTarget {
     this.pool.publish(signed);
     this.policy.ingest(serverId, signed);
     this.policy.flush(serverId);
+    this.audit?.record(serverId, 'member-roles', { subject: targetPubkey, detail: role });
     // A member event stands over the four lists, so a person who has one gets the change there too.
     if (own) {
       const custom = (this.policy.state(serverId).members.get(targetPubkey) || []).filter((id) => !BUILTIN_ROLES[id]);
@@ -107,6 +108,7 @@ export class Roles extends EventTarget {
     const body = { name, color, position, allow: cleanBits(allow), ...(deleted ? { deleted: true } : {}) };
     const signed = await this._draft(serverId, 'role', [id], body);
     await this._put(serverId, signed, (state) => (deleted ? !state.roles.has(id) : state.roles.get(id)?.by === signed.pubkey && state.roles.get(id)?.at === signed.created_at));
+    this.audit?.record(serverId, deleted ? 'role-deleted' : 'role', { detail: name + (deleted ? '' : ' (rank ' + position + '): ' + (body.allow.join(' ') || 'no permissions')) });
   }
 
   async setMemberRoles(serverId, pubkey, ids) {
@@ -115,12 +117,14 @@ export class Roles extends EventTarget {
     const signed = await this._draft(serverId, 'member', [pubkey], { roles: wanted });
     const same = (held) => held.length === wanted.length && wanted.every((id) => held.includes(id));
     await this._put(serverId, signed, (state) => same(state.members.get(pubkey) || []));
+    this.audit?.record(serverId, 'member-roles', { subject: pubkey, detail: wanted.join(' ') || 'none' });
   }
 
   async setOverride(serverId, channelId, who, { allow = [], deny = [] }) {
     const body = { allow: cleanBits(allow), deny: cleanBits(deny) };
     const signed = await this._draft(serverId, 'override', [channelId, who], body);
     await this._put(serverId, signed, (state) => { const o = state.overrides.get(channelId + ':' + who); return !!o && o.by === signed.pubkey && o.at === signed.created_at; });
+    this.audit?.record(serverId, 'channel-permissions', { channel: channelId, ...(/^[0-9a-f]{64}$/.test(who) ? { subject: who } : {}), detail: (/^[0-9a-f]{64}$/.test(who) ? '' : who + ': ') + 'allow ' + (body.allow.join(' ') || 'nothing') + ', deny ' + (body.deny.join(' ') || 'nothing') });
   }
 
   everyoneBits(serverId) { return [...this.policy.state(serverId).roles.get(EVERYONE).allow]; }
@@ -144,6 +148,7 @@ export class Roles extends EventTarget {
     this.pool.publish(signed);
     this.policy.ingest(serverId, signed);
     this.policy.flush(serverId);
+    this.audit?.record(serverId, 'member-roles', { subject: targetPubkey, detail: on ? 'bridge' : 'none' });
   }
 
   subscribe(serverId) { this.policy.subscribe(serverId, 'roles'); }

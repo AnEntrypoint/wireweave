@@ -119,6 +119,7 @@ export class Bans extends EventTarget {
       content: JSON.stringify({ action: 'ban', pubkey, timestamp: Math.floor(Date.now() / 1000) })
     });
     this.pool.publish(signed);
+    this.audit?.record(serverId, 'ban', { subject: pubkey });
   }
 
   async unban(serverId, pubkey) {
@@ -130,6 +131,7 @@ export class Bans extends EventTarget {
       content: JSON.stringify({ action: 'unban', pubkey, timestamp: Math.floor(Date.now() / 1000) })
     });
     this.pool.publish(signed);
+    this.audit?.record(serverId, 'unban', { subject: pubkey });
   }
 
   async timeout(serverId, pubkey, minutes) {
@@ -142,6 +144,7 @@ export class Bans extends EventTarget {
       content: JSON.stringify({ action: 'timeout', pubkey, expiry })
     });
     this.pool.publish(signed);
+    this.audit?.record(serverId, 'timeout', { subject: pubkey, minutes });
   }
 
   async clearTimeout(serverId, pubkey) {
@@ -153,6 +156,7 @@ export class Bans extends EventTarget {
       content: JSON.stringify({ action: 'timeout', pubkey, expiry: Math.floor(Date.now() / 1000) - 1 })
     });
     this.pool.publish(signed);
+    this.audit?.record(serverId, 'timeout-lifted', { subject: pubkey });
   }
 
   _mayModerate(serverId, author, target, action) {
@@ -161,7 +165,7 @@ export class Bans extends EventTarget {
     return author === s.owner || (bitsOf(s, author).has(MODERATION[action]) && positionOf(s, author) > positionOf(s, target));
   }
 
-  async kickFromVoice(serverId, pubkey) {
+  async kickFromVoice(serverId, pubkey, { quiet = false } = {}) {
     if (!this.auth?.isLoggedIn()) throw new Error('Not logged in');
     if (serverId) this._assertMay(serverId, 'kick', pubkey);
     const signed = await this.auth.sign({
@@ -169,6 +173,7 @@ export class Bans extends EventTarget {
       tags: [['d', dtag('kick', pubkey)], ...(serverId ? [['s', serverId]] : [])], content: ''
     });
     this.pool.publish(signed);
+    if (serverId && !quiet) this.audit?.record(serverId, 'voice-disconnect', { subject: pubkey });
   }
 
   async mute(serverId, channelId, pubkey) {
@@ -180,6 +185,7 @@ export class Bans extends EventTarget {
       content: JSON.stringify({ action: 'mute', pubkey, channelId, timestamp: Math.floor(Date.now() / 1000) })
     });
     this.pool.publish(signed);
+    this.audit?.record(serverId, 'mute', { subject: pubkey, channel: channelId });
   }
 
   async unmute(serverId, channelId, pubkey) {
@@ -191,6 +197,7 @@ export class Bans extends EventTarget {
       content: JSON.stringify({ action: 'unmute', pubkey, channelId, timestamp: Math.floor(Date.now() / 1000) })
     });
     this.pool.publish(signed);
+    this.audit?.record(serverId, 'unmute', { subject: pubkey, channel: channelId });
   }
 
   async setVoiceMod(serverId, pubkey, patch) {
@@ -204,6 +211,7 @@ export class Bans extends EventTarget {
       content: JSON.stringify({ action: 'vmod', pubkey, ...next })
     });
     this.pool.publish(signed);
+    this.audit?.record(serverId, 'voice-moderate', { subject: pubkey, detail: next.moveTo && patch.moveTo ? 'moved to ' + next.moveTo : 'server mute ' + (next.mute ? 'on' : 'off') + ', deafen ' + (next.deaf ? 'on' : 'off') });
   }
 
   async kickFromServer(serverId, pubkey) {
@@ -214,7 +222,8 @@ export class Bans extends EventTarget {
       content: JSON.stringify({ action: 'srvkick', pubkey })
     });
     this.pool.publish(signed);
-    await this.kickFromVoice(serverId, pubkey);
+    this.audit?.record(serverId, 'server-kick', { subject: pubkey });
+    await this.kickFromVoice(serverId, pubkey, { quiet: true });
   }
 
   async setNickname(serverId, pubkey, nick) {
@@ -226,6 +235,7 @@ export class Bans extends EventTarget {
       content: JSON.stringify({ action: 'modnick', pubkey, nick: clean })
     });
     this.pool.publish(signed);
+    this.audit?.record(serverId, 'nickname', { subject: pubkey, detail: clean });
     return clean;
   }
 
