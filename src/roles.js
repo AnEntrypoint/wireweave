@@ -91,8 +91,10 @@ export class Roles extends EventTarget {
   }
 
   // What a change would do is read from the same engine every reader runs, so a change nobody would honour is refused here.
+  // Each record keeps its own stamps: one counter for all dated a burst of changes ahead, and a denial began that much late.
   async _draft(serverId, ns, parts, body) {
-    return this.auth.sign({ kind: POLICY_KIND, created_at: replaceableTs(), tags: [['d', dtag(ns, serverId, ...parts)], ['s', serverId]], content: JSON.stringify(body) });
+    const d = dtag(ns, serverId, ...parts);
+    return this.auth.sign({ kind: POLICY_KIND, created_at: replaceableTs(d), tags: [['d', d], ['s', serverId]], content: JSON.stringify(body) });
   }
 
   async _put(serverId, signed, holds) {
@@ -144,7 +146,8 @@ export class Roles extends EventTarget {
     if (!this.isOwner(serverId)) throw new Error('Only the owner can assign the Bridge role');
     if (!/^[0-9a-f]{64}$/.test(targetPubkey)) throw new Error('That is not a public key');
     if (targetPubkey === this._creatorOf(serverId)) throw new Error('The owner already holds every permission');
-    const signed = await this.auth.sign({ kind: 30078, created_at: replaceableTs(), tags: [['d', dtag('member', serverId) + ':' + targetPubkey], ['s', serverId]], content: JSON.stringify({ roles: on ? [BRIDGE] : [] }) });
+    const d = dtag('member', serverId, targetPubkey);
+    const signed = await this.auth.sign({ kind: 30078, created_at: replaceableTs(d), tags: [['d', d], ['s', serverId]], content: JSON.stringify({ roles: on ? [BRIDGE] : [] }) });
     this.pool.publish(signed);
     this.policy.ingest(serverId, signed);
     this.policy.flush(serverId);
