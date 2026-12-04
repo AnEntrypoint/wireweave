@@ -156,6 +156,10 @@ export class Invites {
     return this._setRules(serverId, ({ screening, ...rest }, now) => (on ? { ...rest, screening: screening || { since: now } } : rest), { detail: 'join screening ' + (on ? 'on' : 'off') });
   }
 
+  setVerification(serverId, level) {
+    return this._setRules(serverId, ({ verification, verificationSince, ...rest }, now) => (level > 0 ? { ...rest, verification: level, verificationSince: verification ? verificationSince || now : now } : rest), { detail: level > 0 ? 'proof of work level ' + level : 'proof of work off' });
+  }
+
   setSlowmode(serverId, channelId, seconds) {
     return this._setRules(serverId, (rules, now) => {
       const slowmode = { ...rules.slowmode };
