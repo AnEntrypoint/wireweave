@@ -1,3 +1,4 @@
+import { holdsAnyWord, AUTOMOD_WORDS } from './policy/automod.js';
 import { dtag, replaceableTs } from './dtag.js';
 import { normalizeRelayUrl, isLegacyDefaultRelayList } from './relay-pool.js';
 
@@ -20,7 +21,7 @@ const LIMITS = { name: 32, about: 190, pronouns: 40, location: 60, website: 200,
 export const DEFAULT_PRIVATE = () => ({
   v: 1,
   updatedAt: 0,
-  privacy: { dm: 'everyone', presence: true, activity: true, receipts: false, everyonePings: true },
+  privacy: { dm: 'everyone', presence: true, activity: true, receipts: false, everyonePings: true, hidden: [] },
   birthday: { date: '', visibility: 'hidden' },
   customStatus: { text: '', emoji: '', expiresAt: 0 },
   perServer: {},
@@ -155,6 +156,7 @@ export class Account extends EventTarget {
       const next = { ...base.privacy };
       if (p.dm !== undefined) { if (!DM_POLICIES.includes(p.dm)) fail('Choose who can message you: everyone, people you know, or nobody'); next.dm = p.dm; }
       for (const k of ['presence', 'activity', 'receipts', 'everyonePings']) if (p[k] !== undefined) next[k] = !!p[k];
+      if (p.hidden !== undefined) next.hidden = (Array.isArray(p.hidden) ? p.hidden : String(p.hidden).split(/[\n,]/)).map((w) => String(w).trim().slice(0, 60)).filter(Boolean).slice(0, AUTOMOD_WORDS);
       out.privacy = next;
     }
     if (patch.birthday && typeof patch.birthday === 'object') {
@@ -438,6 +440,9 @@ export class Account extends EventTarget {
   }
 
   async unblock(pk) { await this.mutes.unmute(pk); }
+
+  // The reader's own filter: nothing a server or its staff sets can turn it off.
+  hides(content) { return holdsAnyWord(content, this.priv.privacy.hidden); }
 
   allowsDm(peer, { knownPeers = new Set() } = {}) {
     const policy = this.priv.privacy.dm;
