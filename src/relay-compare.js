@@ -1,7 +1,7 @@
 // Staged reading of history: where a relay can say which events it holds (NIP-77), it is read after the others and
 // asked only for what they did not send. A relay that cannot, or answers wrongly or late, is read in full as before.
 // Only history, reactions and profiles are staged; authority, deletions and everything live are never.
-const STAGED = /^(chat-(?!deleted|purge|live)|th-|reactions-|profiles-|profile-once-|profile-sub-)/;
+const STAGED = /^(chat-(?!deleted|purge|live)|unread-(?!others-channels)|th-|reactions-|profiles-|profile-once-|profile-sub-)/;
 const RECENT_S = 3600;
 const MIN_FULL = 2;
 const FIRST_WAIT_MS = 2500;
