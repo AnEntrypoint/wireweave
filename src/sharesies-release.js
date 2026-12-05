@@ -1,8 +1,8 @@
 // A printed command runs on the sharer's machine, so it names one release and never a branch. The command runs the
 // package file of that release, which installs every dependency at the tested versions; the sum is the file's, from the
 // release page, and zellous' daily check compares tag and sum with the newest release.
-export const SHARESIES_TAG = 'v2.0.14';
-export const SHARESIES_SHA256 = '13dbc1831722fee822face0e492ffdd964a02e7d3e7558dabd73b91c572c7f79';
+export const SHARESIES_TAG = 'v2.0.15';
+export const SHARESIES_SHA256 = 'adbd3eaecc383a28aa2c1c19ca018e8d8788f1efc5c9ae12303277fc1819a4e1';
 export const SHARESIES_FILE = 'sharesies-' + SHARESIES_TAG.slice(1) + '.tgz';
 export const SHARESIES_FILE_URL = 'https://github.com/AnEntrypoint/sharesies/releases/download/' + SHARESIES_TAG + '/' + SHARESIES_FILE;
 export const SHARESIES_RUN_COMMAND = 'npx -y ' + SHARESIES_FILE_URL;
