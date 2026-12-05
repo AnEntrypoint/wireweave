@@ -1,6 +1,7 @@
 import { safeSetItem } from './safe-storage.js';
 import { createOutbox } from './outbox.js';
 import * as debug from './debug.js';
+import { RelayCompare } from './relay-compare.js';
 
 const DEFAULT_RELAYS = [
   'wss://relay.primal.net',
@@ -123,7 +124,8 @@ class RelayHealth {
       eoseLatencyMs: this.eoseLatencyMs,
       attempts: this.attempts,
       successes: this.successes,
-      rank: this.rank
+      rank: this.rank,
+      ...(this.compares === true ? { compares: true } : {})
     };
   }
 
@@ -134,6 +136,7 @@ class RelayHealth {
     h.attempts = obj.attempts ?? 0;
     h.successes = obj.successes ?? 0;
     h.rank = obj.rank ?? computeRank(h);
+    if (obj.compares === true) h.compares = true;
     return h;
   }
 }
@@ -187,8 +190,9 @@ class PublishBudget {
 }
 
 export class RelayPool extends EventTarget {
-  constructor({ relays = DEFAULT_RELAYS, verifyEvent = null, WebSocketImpl = null, storage = null, fallbackRelays = FALLBACK_RELAYS, autoRotate = true, publishBudget = {}, outboxStorage = null, noticePauseMs = NOTICE_PAUSE_MS, capProbeMs = CAP_PROBE_MS } = {}) {
+  constructor({ relays = DEFAULT_RELAYS, verifyEvent = null, WebSocketImpl = null, storage = null, fallbackRelays = FALLBACK_RELAYS, autoRotate = true, publishBudget = {}, outboxStorage = null, noticePauseMs = NOTICE_PAUSE_MS, capProbeMs = CAP_PROBE_MS, negentropy = null, compareOptions = {} } = {}) {
     super();
+    this.compare = negentropy ? new RelayCompare(this, negentropy, compareOptions) : null;
     this.noticePauseMs = noticePauseMs;
     this.capProbeMs = capProbeMs;
     this.outbox = outboxStorage ? createOutbox({ storage: outboxStorage, onChange: (c) => this._emit('outbox', c) }) : null;
@@ -427,6 +431,8 @@ export class RelayPool extends EventTarget {
       relay.authed = false;
       relay.authFailed = false;
       relay.challenge = null;
+      this.compare?.closed(url);
+      this.compare?.probe(url, relay);
       for (const subId of this.subs.keys()) this._sendReq(url, relay, subId);
       if (this.readLimit) this._reconcileReads();
       this._drainPending(url, ws);
@@ -444,6 +450,7 @@ export class RelayPool extends EventTarget {
     ws.onclose = () => {
       clearTimeout(connectTimer);
       relay.status = 'closed';
+      this.compare?.closed(url);
       this._emit('relay-status', { url, status: 'closed' });
       const sustained = relay._openedAt && Date.now() - relay._openedAt > 5000;
       if (sustained) {
@@ -468,7 +475,11 @@ export class RelayPool extends EventTarget {
   _handle(url, raw) {
     const msg = JSON.parse(raw);
     if (!Array.isArray(msg) || msg.length < 2) return;
-    const [type, subId] = msg;
+    let [type, subId] = msg;
+    if (this.compare) {
+      if (type === 'EVENT') subId = this.compare.fetching(url, subId) || subId;
+      else if (type !== 'OK' && type !== 'AUTH' && this.compare.message(url, type, subId, msg[2])) return;
+    }
     if (type === 'EVENT') {
       const event = msg[2];
       if (!event?.id) return;
@@ -482,6 +493,8 @@ export class RelayPool extends EventTarget {
       }
       if (sub) {
         sub.seen.add(event.id);
+        sub.items?.set(event.id, event.created_at);
+        if (sub.items?.size > SEEN_MAX) sub.items.delete(sub.items.keys().next().value);
         if (sub.seen.size > SEEN_MAX) sub.seen.delete(sub.seen.values().next().value);
       }
       const firstSighting = lruTouch(this.seen, event.id);
@@ -496,6 +509,10 @@ export class RelayPool extends EventTarget {
         this._scheduleSaveHealth();
       }
       if (relay) { relay.rateLimitLevel = 0; if (relay.subIds.has(subId)) relay.deferred.delete(subId); }
+      // The empty answer to the live half of a compared request is not this relay having answered.
+      if (this.compare?.pending(url, subId)) return;
+      this.subs.get(subId)?.eosed?.add(url);
+      this.compare?.heard(subId);
       this.subs.get(subId)?.onEose?.(url, this._askedCount(subId));
       this._emit('eose', { subId });
     } else if (type === 'NOTICE') {
@@ -525,9 +542,12 @@ export class RelayPool extends EventTarget {
       }
       return;
     }
-    relay.ws.send(JSON.stringify(['REQ', subId, ...sub.filters]));
+    // limit 0: nothing stored, only what arrives from now on, however it is dated. What is stored is compared.
+    const compared = !!this.compare?.compares(url, subId);
+    relay.ws.send(JSON.stringify(['REQ', subId, ...(compared ? sub.filters.map((f) => ({ ...f, limit: 0 })) : sub.filters)]));
     this._bump(url, 'out');
     relay.subIds.add(subId);
+    if (compared) this.compare.begin(url, relay, subId);
     if (!relay._reqSentAt) relay._reqSentAt = Date.now();
     if (!relay._eoseReqSentAt) relay._eoseReqSentAt = new Map();
     relay._eoseReqSentAt.set(subId, Date.now());
@@ -570,6 +590,7 @@ export class RelayPool extends EventTarget {
   }
 
   _parkSub(relay, subId) {
+    for (const [url, r] of this.relays) if (r === relay) this.compare?.drop(url, subId);
     if (relay.ws?.readyState === 1) relay.ws.send(JSON.stringify(['CLOSE', subId]));
     relay.subIds.delete(subId);
     relay.deferred.delete(subId);
@@ -793,9 +814,14 @@ export class RelayPool extends EventTarget {
     subId = safeSubId(subId);
     const previous = this.subs.get(subId);
     const changed = !!previous && JSON.stringify(previous.filters) !== JSON.stringify(filters);
-    this.subs.set(subId, { filters, onEvent, onEose, seen: new Set() });
+    const staged = !!this.compare?.staged(subId, filters);
+    const kept = previous && !changed ? previous : null;
+    this.subs.set(subId, { filters, onEvent, onEose, seen: new Set(), eosed: kept?.eosed || new Set(), full: kept?.full || new Set(), items: staged ? kept?.items || new Map() : null });
+    // The same request again: what is on the wire stays, and comparisons under way now answer to the new listener.
+    if (kept) this.compare?.adopt(subId, this.subs.get(subId));
     for (const [url, relay] of this.relays) {
       relay.blocked.delete(subId);
+      if (changed) this.compare?.drop(url, subId);
       if (changed && relay.ws?.readyState === 1 && relay.subIds.has(subId)) {
         relay.ws.send(JSON.stringify(['CLOSE', subId]));
         relay.subIds.delete(subId);
@@ -816,6 +842,7 @@ export class RelayPool extends EventTarget {
       relay.deferred.delete(subId);
       relay.authRequired.delete(subId);
       relay.blocked.delete(subId);
+      this.compare?.drop(url, subId);
       this._drainQueue(url, relay);
     }
     this.subs.delete(subId);

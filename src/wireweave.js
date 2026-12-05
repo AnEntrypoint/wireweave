@@ -61,7 +61,7 @@ export const createWireweave = ({
   if (!storage) throw new Error('wireweave: storage required (no localStorage in this env — pass a {getItem,setItem,removeItem} adapter)');
 
   const fsm = createFSM(xstate);
-  const pool = createRelayPool({ relays, verifyEvent: nostrTools.verifyEvent, WebSocketImpl, outboxStorage: storage });
+  const pool = createRelayPool({ relays, verifyEvent: nostrTools.verifyEvent, WebSocketImpl, outboxStorage: storage, negentropy: nostrTools.nip77 || null });
   const auth = createAuth({ nostrTools, storage, extension, nip49 });
   pool.setAuthSigner((template) => auth.sign(template));
   const message = createMessageBus();
