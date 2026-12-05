@@ -6,6 +6,7 @@ import { CAMERA_KEYS, SCREEN_KEYS, VIDEO_SENDER_KEYS, cameraConstraints, screenC
 import { buildClipBus, disposeClipBus, outStream, playClip, clipReadiness, replaceMic } from './voice-clips.js';
 import { createStreamTap } from './vad/stream-tap.js';
 import { deriveRoomId } from './voice-room-id.js';
+import { SEALED_VOICE, VOICE_SIGNAL_TTL_S, voiceStay } from './voice-seal.js';
 import { SPEAKER_ACTIVE_RMS, frameRms, isActive, stepSpeaking, meterLevel } from './voice-activity.js';
 import { DC_CHUNK_MAX, encodeJson, encodeBytes, decodeFrame, beginSegment, addSegmentPart, finishSegment } from './voice-segment-frames.js';
 import { PEER_STALE_MS, PRESENCE_LAPSE_MS, HUB_CONTRADICT_MS, HUB_UNCONNECTED_MS, buildLiveSet, ownClaim, pickHub, hubContradicted, reelectDelayMs, holdsDisconnectedHub } from './hub-election.js';
@@ -37,6 +38,7 @@ const HUB_WATCH_MS = 500;
 const OFFER_RETRY_MS = 2500;
 const GATHER_STALL_MS = 3000;
 const GATHER_RESTART_GAP_MS = 30000;
+const reflexCandidates = (list) => (list || []).filter((r) => r?.addr && r?.port).map((r) => ({ candidate: `candidate:0 1 ${(r.protocol || 'udp').toLowerCase()} 1685987071 ${r.addr} ${r.port} typ ${r.type === 'relay' ? 'relay' : 'srflx'}`, sdpMid: '0', sdpMLineIndex: 0 }));
 const fingerprintOf = (sdp) => (/a=fingerprint:(\S+ \S+)/.exec(sdp || '') || [])[1] || null;
 const OFFER_RETRIES = 3;
 const HEARTBEAT = 5000;
@@ -359,6 +361,8 @@ export class VoiceSession extends EventTarget {
       }
       buildClipBus(this);
       this.actor.send({ type: 'connected' });
+      this._stay?.close();
+      this._stay = voiceStay(this.auth.NT);
       this._subscribeSignals();
       this._presenceOrder.clear();
       this._subscribePresence();
@@ -409,6 +413,7 @@ export class VoiceSession extends EventTarget {
     this._roomPolicy = null; this._qualityAt = 0; this._lastRoomQuality = null;
     this._unsubscribeBanEnforcement();
     this.participants.clear();
+    this._stay?.close(); this._stay = null;
     this.roomId = ''; this.channelName = '';
     this.muted = false; this.deafened = false;
     this.serverMuted = false; this.serverDeafened = false; this.livePlaybackOpen = true;
@@ -868,13 +873,12 @@ export class VoiceSession extends EventTarget {
     }
     const isHb = action === 'heartbeat';
     const capScores = isHb ? this._capScores() : {};
-    const reflexive = isHb ? this._reflexiveAddrs() : [];
     const uplinkKbps = this._estimateUplinkKbps();
     const uplinkClass = this._sfuUplinkClass();
     const signed = await this.auth.sign({
       kind: 30078, created_at: replaceableTs(address),
       tags: [['d', address], ['action', action], ['channel', this.channelName], ['server', this.serverId], ['s', this.serverId]],
-      content: JSON.stringify({ action, name: this.displayName, channel: this.channelName, muted: !!this.userMuted, ts: Date.now(), since: this._joinTs, capScores, reflexive, uplinkKbps, uplinkClass, hub: this._sfuOwnClaim(), ...(this._isHub() ? { hubQuality: this._hubConfig() } : {}), ...(this.stableRelay ? { stableRelay: true } : {}), ...(this.bridge ? { bridge: true } : {}), ...(this._localSpeaking ? { speaking: true } : {}) })
+      content: JSON.stringify({ action, name: this.displayName, channel: this.channelName, muted: !!this.userMuted, ts: Date.now(), since: this._joinTs, ...(this._stay ? { vk: this._stay.vk } : {}), capScores, uplinkKbps, uplinkClass, hub: this._sfuOwnClaim(), ...(this._isHub() ? { hubQuality: this._hubConfig() } : {}), ...(this.stableRelay ? { stableRelay: true } : {}), ...(this.bridge ? { bridge: true } : {}), ...(this._localSpeaking ? { speaking: true } : {}) })
     });
     this.pool.publish(signed);
   }
@@ -974,6 +978,9 @@ export class VoiceSession extends EventTarget {
     const reborn = !!prev && data.action !== 'leave' && ((data.action === 'join' && (data.ts || 0) > prev.ts) || (!!since && !!prev.since && since > prev.since));
     if (data.action === 'leave') { this.sfu.seen.delete(event.pubkey); this.sfu.suspect.delete(event.pubkey); }
     else this.sfu.seen.set(event.pubkey, { at: Date.now() - Math.min(Math.max(0, Date.now() - (data.ts || 0)), PRESENCE_LIVE_MS), claim: data.hub || null, cls: typeof data.uplinkClass === 'number' ? data.uplinkClass : 0, stable: data.stableRelay === true, bridge: data.bridge === true, quality: data.hubQuality && typeof data.hubQuality.bitrateKbps === 'number' ? { bitrateKbps: data.hubQuality.bitrateKbps, stereo: data.hubQuality.stereo !== false, fec: data.hubQuality.fec !== false, source: data.hubQuality.source === 'admin' ? 'admin' : 'hub' } : null, ts: data.ts || 0, since: since || (prev ? prev.since : 0), joinTs: data.action === 'join' ? (data.ts || 0) : reborn ? since : (prev ? prev.joinTs : 0) });
+    // The key of this stay, learnt before anything is sent because of this presence.
+    if (reborn) this._stay?.forget(event.pubkey);
+    if (data.action !== 'leave') this._stay?.learn(event.pubkey, data.vk);
     if (reborn) this._sfuReborn(event.pubkey, since);
     this._noteRoomQuality();
     if (data.capScores || data.uplinkKbps != null) {
@@ -989,6 +996,7 @@ export class VoiceSession extends EventTarget {
       this.sfu.pubkeyByShortId.delete(shortId);
       this._closePeer(event.pubkey);
       this._dropRelayed(event.pubkey);
+      this._stay?.forget(event.pubkey);
       this._sfuMaybeElect();
     }
     else if (!this.participants.has(shortId)) {
@@ -1004,6 +1012,7 @@ export class VoiceSession extends EventTarget {
     const remote = this.participants.get(shortId);
     if (remote && typeof data.muted === 'boolean' && data.action !== 'leave') remote.isMuted = data.muted;
     this._emit('participants', { list: this.getParticipants() });
+    if (data.action !== 'leave') for (const h of this._stay?.take(event.pubkey) || []) this._handleSignal(h.event, h.at);
   }
 
   _sfuShouldHaveConnectionTo(peerPubkey) {
@@ -1051,16 +1060,7 @@ export class VoiceSession extends EventTarget {
     }
     this._wirePeer(peer, peerPubkey, fsmActor, isOfferer);
 
-    const known = this.sfu.reflexiveByPeer?.get(peerPubkey);
-    if (known && known.length) {
-      for (const r of known) {
-        if (!r?.addr || !r?.port) continue;
-        const proto = (r.protocol || 'udp').toLowerCase();
-        const typ = r.type === 'relay' ? 'relay' : 'srflx';
-        const sdp = `candidate:0 1 ${proto} 1685987071 ${r.addr} ${r.port} typ ${typ}`;
-        peer.bufferedCandidates.push({ candidate: sdp, sdpMid: '0', sdpMLineIndex: 0 });
-      }
-    }
+    peer.bufferedCandidates.push(...reflexCandidates(this.sfu.reflexiveByPeer?.get(peerPubkey)));
   }
 
   _wirePeer(peer, peerPubkey, fsmActor, isOfferer) {
@@ -1249,9 +1249,26 @@ export class VoiceSession extends EventTarget {
     } else { this._closePeer(peerPubkey); this._scheduleReconnect(peerPubkey, peer.failCount); }
   }
 
-  _handleSignal(event) {
+  _noteReflexive(pk, list) {
+    const map = (this.sfu.reflexiveByPeer ||= new Map());
+    if (JSON.stringify(map.get(pk)) === JSON.stringify(list)) return;
+    map.set(pk, list);
+    const peer = this.peers.get(pk); if (!peer) return;
+    const found = reflexCandidates(list);
+    if (peer.remoteDescSet) for (const c of found) peer.pc.addIceCandidate(new RTCIceCandidate(c)).catch((e) => this._dbg('ice-add-fail', { peer: pk.slice(0, 6), err: String(e && e.message).slice(0, 80) }));
+    else peer.bufferedCandidates.push(...found);
+  }
+
+  _handleSignal(event, heldAt) {
     const from = event.pubkey; if (from === this.auth.pubkey) return;
     let data; try { data = JSON.parse(event.content); } catch { return; }
+    if (data?.enc === SEALED_VOICE) {
+      if (!this._stay) return;
+      const opened = this._stay.open(from, data);
+      if (!opened) { this._stay.hold(from, event, heldAt); return; }
+      data = opened;
+      if (Array.isArray(data.reflexive)) this._noteReflexive(from, data.reflexive.slice(0, 4));
+    } else if (this._stay?.seals(from)) { this._dbg('signal-drop', { peer: from.slice(0, 6), type: data?.type, why: 'plain-after-sealed' }); return; }
     if (!data?.type) return;
     this._dbg('signal', { peer: from.slice(0, 6), type: data.type, known: this.peers.has(from), ageMs: Date.now() - event.created_at * 1000 });
     if (data.type === 'bye') {
@@ -1322,8 +1339,16 @@ export class VoiceSession extends EventTarget {
   async _publishSignal(toPubkey, type, data) {
     if (!this.auth.pubkey || !this.roomId) return;
     this._dbg('pub', { peer: toPubkey.slice(0, 6), type, n: Array.isArray(data) ? data.length : 1 });
-    const d = 'zellous-rtc:' + this.roomId + ':' + this.auth.pubkey + ':' + toPubkey + ':' + type + ':' + (type === 'ice' ? Date.now() : type === 'relay' ? data.streamId : 'sdp');
-    const signed = await this.auth.sign({ kind: 30078, created_at: replaceableTs(d), tags: [['d', d], ['p', toPubkey], ['r', this.roomId]], content: JSON.stringify({ type, data, since: this._joinTs }) });
+    const room = this.roomId;
+    const since = this._joinTs;
+    const tail = type + ':' + (type === 'ice' ? Date.now() : type === 'relay' ? data.streamId : 'sdp');
+    const reflexive = type === 'offer' || type === 'answer' ? this._reflexiveAddrs() : [];
+    const sealed = this._stay?.seal(toPubkey, { type, data, since, ...(reflexive.length ? { reflexive } : {}) }, tail);
+    if (!sealed && this._stay?.seals(toPubkey)) return;
+    const content = JSON.stringify(sealed ? sealed.content : { type, data, since });
+    const d = 'zellous-rtc:' + room + ':' + this.auth.pubkey + ':' + toPubkey + ':' + (sealed ? await sealed.slot : tail);
+    const expiration = String(Math.floor(Date.now() / 1000) + VOICE_SIGNAL_TTL_S);
+    const signed = await this.auth.sign({ kind: 30078, created_at: replaceableTs(d), tags: [['d', d], ['p', toPubkey], ['r', room], ['expiration', expiration]], content });
     this.pool.publish(signed);
   }
 
