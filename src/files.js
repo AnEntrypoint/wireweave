@@ -283,11 +283,17 @@ export class Files extends EventTarget {
   }
 
   // Anyone still holding a copy can put it back: the record names the bytes by their hash, so it stays right.
-  async restore(file, copy) {
+  // The listed bytes out of a copy someone still has, or a refusal. Nothing is sent anywhere.
+  async listedCopy(file, copy) {
     const listed = async (c) => c.size === file.size && verifyBytes(await c.arrayBuffer(), file.sha256);
     // A picture was listed without its details; the copy its owner kept may still have them.
     if (!(await listed(copy))) copy = await cleanPicture(copy).catch(() => copy);
     if (!(await listed(copy))) throw new Error('That is not the same file: its bytes differ from the ones listed');
+    return copy;
+  }
+
+  async restore(file, copy) {
+    copy = await this.listedCopy(file, copy);
     if (!file.secret) return this.media.upload(copy);
     const again = await encryptFile(new Uint8Array(await copy.arrayBuffer()), { key: file.secret, nonce: file.nonce });
     if (again.x !== file.x) throw new Error('That copy cannot be encrypted to the listed bytes');
