@@ -12,6 +12,7 @@ export const HEX64 = /^[0-9a-f]{64}$/
 
 export const dTag = Object.freeze({
   pair: (pairId) => 'zellous-pair:' + pairId,
+  pairOpens: (pairId) => 'zellous-pair-opens:' + pairId,
   delegation: (session) => 'zellous-delegation:' + session,
   grant: (session, grantee) => 'zellous-grant:' + session + ':' + grantee,
   revoke: (session, grantee) => 'zellous-revoke:' + session + ':' + grantee,
