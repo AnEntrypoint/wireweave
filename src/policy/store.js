@@ -6,6 +6,30 @@ import { mayBeCut, readAll } from './paging.js';
 const SETTLE_MS = 25;
 const OWNER_HISTORY = 300;
 
+// A changed request is answered from the start. What is asked about the owner never changes, so it stands alone: only the
+// questions about other staff, learned from the owner's records, are asked again.
+export const requests = (server, state) => {
+  const first = ownerOf(server);
+  const owner = [];
+  const others = [];
+  const wanted = filters({ server, state });
+  const staff = new Set(wanted.find((f) => f['#s'] && !f['#t'])?.authors);
+  for (const filter of wanted) {
+    if (!filter.authors) { owner.push(filter); continue; }
+    // An admission record names the server too, so a staff member's are already among those asked by '#s'.
+    if (filter['#t']) {
+      const outside = filter.authors.filter((a) => !staff.has(a));
+      if (outside.length) others.push({ ...filter, authors: outside });
+      continue;
+    }
+    if (filter.authors.includes(first)) owner.push({ ...filter, authors: [first] });
+    const rest = filter.authors.filter((a) => a !== first);
+    if (rest.length) others.push({ ...filter, authors: rest });
+  }
+  owner.push({ kinds: [POLICY_KIND], authors: [first], limit: OWNER_HISTORY });
+  return { owner, others };
+};
+
 export class PolicyStore extends EventTarget {
   constructor({ relayPool, auth = null }) {
     super();
@@ -17,7 +41,7 @@ export class PolicyStore extends EventTarget {
   _entry(serverId) {
     let entry = this.servers.get(serverId);
     if (!entry) {
-      entry = { events: new Map(), state: null, holders: new Set(), asked: '', timer: null, parents: new Map(), lineage: '', paged: new Set() };
+      entry = { events: new Map(), state: null, holders: new Set(), asked: new Map(), timer: null, parents: new Map(), lineage: '', paged: new Set() };
       this.servers.set(serverId, entry);
     }
     return entry;
@@ -68,12 +92,18 @@ export class PolicyStore extends EventTarget {
   }
 
   _ask(serverId, entry) {
-    const wanted = [...filters({ server: serverId, state: this.state(serverId) }), { kinds: [POLICY_KIND], authors: [ownerOf(serverId)], limit: OWNER_HISTORY }];
-    this._readOlder(serverId, entry, wanted);
-    const asked = JSON.stringify(wanted);
-    if (asked === entry.asked) return;
-    entry.asked = asked;
-    this.pool.subscribe('policy-' + serverId, wanted, (event) => this.ingest(serverId, event));
+    const { owner, others } = requests(serverId, this.state(serverId));
+    this._readOlder(serverId, entry, [...owner, ...others]);
+    this._subscribe(serverId, entry, 'policy-', owner);
+    this._subscribe(serverId, entry, 'policy-staff-', others);
+  }
+
+  _subscribe(serverId, entry, prefix, wanted) {
+    const asked = wanted.length ? JSON.stringify(wanted) : '';
+    if (asked === (entry.asked.get(prefix) || '')) return;
+    if (!asked) { entry.asked.delete(prefix); this.pool.unsubscribe(prefix + serverId); return; }
+    entry.asked.set(prefix, asked);
+    this.pool.subscribe(prefix + serverId, wanted, (event) => this.ingest(serverId, event));
   }
 
   // Once enough records of a question are held that the answer may have been cut, each author it names is read to the end, once.
@@ -102,9 +132,10 @@ export class PolicyStore extends EventTarget {
   unsubscribe(serverId, holder) {
     const entry = this.servers.get(serverId);
     if (!entry?.holders.delete(holder) || entry.holders.size) return;
-    entry.asked = '';
+    entry.asked.clear();
     entry.paged.clear();
     this.pool.unsubscribe('policy-' + serverId);
+    this.pool.unsubscribe('policy-staff-' + serverId);
   }
 }
 
