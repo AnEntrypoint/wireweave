@@ -1,14 +1,18 @@
-// A relay answers at most its own cap of records, newest first, so a long list is read again page by page.
+// A relay answers at most its own cap of records, newest first, so a long list is read again page by page: each relay by
+// itself, since where one relay's page ends says nothing about where another's does.
 export const PAGE_FLOOR = 100;
 const MAX_PAGES = 200;
 const PAGE_TIMEOUT_MS = 8000;
+const LATE_MS = 1500;
 
 let seq = 0;
 
-const once = (pool, filter, timeoutMs) => new Promise((done) => {
+const once = (pool, url, filter, timeoutMs) => new Promise((done) => {
   const id = 'policy-page-' + (++seq);
   const found = [];
-  pool.subscribe(id, [filter], (event) => found.push(event), pool.eoseFromAll(() => { pool.unsubscribe(id); done(found); }, timeoutMs));
+  let answered = false;
+  const finish = pool.eoseFromAll(() => { pool.unsubscribe(id); done({ found, answered }); }, timeoutMs);
+  pool.subscribe(id, [filter], (event) => found.push(event), (from, asked) => { answered = true; finish(from, asked); }, url ? { only: url } : {});
 });
 
 export const matches = (filter, event) => (!filter.kinds || filter.kinds.includes(event.kind))
@@ -17,17 +21,39 @@ export const matches = (filter, event) => (!filter.kinds || filter.kinds.include
 
 export const mayBeCut = (filter, events) => Number.isInteger(filter.limit) && events.filter((e) => matches(filter, e)).length >= PAGE_FLOOR;
 
-export const readAll = async (pool, filter, { timeoutMs = PAGE_TIMEOUT_MS } = {}) => {
-  const all = new Map();
-  let until;
+// True when the relay answered every page up to its end.
+const readRelay = async (pool, url, filter, timeoutMs, take) => {
+  const seen = new Set();
+  let until = filter.until;
   for (let page = 0; page < MAX_PAGES; page++) {
-    const found = await once(pool, until === undefined ? filter : { ...filter, until }, timeoutMs);
-    const before = all.size;
-    for (const event of found) all.set(event.id, event);
-    if (all.size === before) break;
+    const { found, answered } = await once(pool, url, until === undefined ? filter : { ...filter, until }, timeoutMs);
+    const before = seen.size;
+    for (const event of found) { seen.add(event.id); take(event); }
+    if (!answered) return false;
+    if (seen.size === before) return true;
     const oldest = Math.min(...found.map((e) => e.created_at));
-    if (until !== undefined && oldest >= until) break;
+    if (until !== undefined && oldest >= until) return true;
     until = oldest;
   }
+  return false;
+};
+
+const open = (pool, url) => pool.relays?.get(url)?.ws?.readyState === 1;
+
+// since(url) narrows one relay's read; onEvent and onRead(url, complete) also report a relay that answers after the
+// result has been handed over.
+export const readAll = async (pool, filter, { timeoutMs = PAGE_TIMEOUT_MS, since = null, onEvent = null, onRead = null } = {}) => {
+  const all = new Map();
+  const take = (event) => { if (!all.has(event.id)) { all.set(event.id, event); onEvent?.(event); } };
+  const urls = pool.relays && pool.urls?.length ? [...pool.urls] : [null];
+  const reads = urls.map((url) => {
+    const from = since?.(url);
+    const read = readRelay(pool, url, from === undefined ? filter : { ...filter, since: from }, timeoutMs, take).then((complete) => onRead?.(url, complete));
+    return { url, read };
+  });
+  const connected = reads.filter(({ url }) => url === null || open(pool, url));
+  const waited = connected.length ? connected : reads;
+  await Promise.all(waited.map(({ read }) => read));
+  if (waited.length < reads.length) await Promise.race([Promise.all(reads.map(({ read }) => read)), new Promise((r) => setTimeout(r, LATE_MS))]);
   return [...all.values()];
 };

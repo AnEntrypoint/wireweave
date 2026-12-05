@@ -247,10 +247,15 @@ export class RelayPool extends EventTarget {
     return false;
   }
 
-  _asks(url, subId) { return !this.readLimit || !TRIMMABLE.test(subId) || this._isReader(url); }
+  _asks(url, subId) {
+    const only = this.subs.get(subId)?.only;
+    if (only) return url === only;
+    return !this.readLimit || !TRIMMABLE.test(subId) || this._isReader(url);
+  }
 
   _askedCount(subId) {
     const connected = this.connectedCount();
+    if (this.subs.get(subId)?.only) return 1;
     return this.readLimit && TRIMMABLE.test(subId) ? Math.min(this.readLimit, connected) : connected;
   }
 
@@ -810,13 +815,14 @@ export class RelayPool extends EventTarget {
     return sentTo.size > 0;
   }
 
-  subscribe(subId, filters, onEvent, onEose) {
+  // only: ask this one relay and no other.
+  subscribe(subId, filters, onEvent, onEose, { only = null } = {}) {
     subId = safeSubId(subId);
     const previous = this.subs.get(subId);
     const changed = !!previous && JSON.stringify(previous.filters) !== JSON.stringify(filters);
     const staged = !!this.compare?.staged(subId, filters);
     const kept = previous && !changed ? previous : null;
-    this.subs.set(subId, { filters, onEvent, onEose, seen: new Set(), eosed: kept?.eosed || new Set(), full: kept?.full || new Set(), items: staged ? kept?.items || new Map() : null });
+    this.subs.set(subId, { filters, only, onEvent, onEose, seen: new Set(), eosed: kept?.eosed || new Set(), full: kept?.full || new Set(), items: staged ? kept?.items || new Map() : null });
     // The same request again: what is on the wire stays, and comparisons under way now answer to the new listener.
     if (kept) this.compare?.adopt(subId, this.subs.get(subId));
     for (const [url, relay] of this.relays) {
