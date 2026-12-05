@@ -1265,7 +1265,7 @@ export class VoiceSession extends EventTarget {
     if (data?.enc === SEALED_VOICE) {
       if (!this._stay) return;
       const opened = this._stay.open(from, data);
-      if (!opened) { this._stay.hold(from, event, heldAt); return; }
+      if (!opened) { this._dbg('signal-held', { peer: from.slice(0, 6) }); this._stay.hold(from, event, heldAt); return; }
       data = opened;
       if (Array.isArray(data.reflexive)) this._noteReflexive(from, data.reflexive.slice(0, 4));
     } else if (this._stay?.seals(from)) { this._dbg('signal-drop', { peer: from.slice(0, 6), type: data?.type, why: 'plain-after-sealed' }); return; }
