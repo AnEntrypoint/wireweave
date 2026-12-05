@@ -1,6 +1,7 @@
 import { NostrAuth } from './auth.js'
 import { RelayPool } from './relay-pool.js'
 import { createDataSession } from './data.js'
+import { sessionSeal } from './session-seal.js'
 import { STORE_FRAME, TERMINAL_FRAME as FRAME, challengeAnswerFor, guestPassFor, roomForHost } from './capabilities/guest.js'
 import { HEX64, contentOf } from './capabilities/records.js'
 
@@ -79,7 +80,7 @@ export class StoreGuest extends EventTarget {
     this._set('connecting')
     this.pool = new RelayPool({ relays: delegation.relays, verifyEvent: nostrTools.verifyEvent, autoRotate: false, fallbackRelays: [] })
     this.pool.connect()
-    this.data = createDataSession({ fsm: this.fsm, xstate: this.xstate, relayPool: this.pool, auth: this.auth, namespace: NAMESPACE, maxReassemblyBytes: 0, ...(this.createPeerConnection ? { createPeerConnection: this.createPeerConnection } : {}) })
+    this.data = createDataSession({ fsm: this.fsm, xstate: this.xstate, relayPool: this.pool, auth: this.auth, namespace: NAMESPACE, maxReassemblyBytes: 0, seal: sessionSeal({ nostrTools, secretKey: this.auth.privkey, admits: (peer) => peer === this.store }), ...(this.createPeerConnection ? { createPeerConnection: this.createPeerConnection } : {}) })
     const connect = this.data._maybeConnect.bind(this.data)
     this.data._maybeConnect = (peer) => { if (peer === this.store && this.state !== 'ended') connect(peer) }
     this.data.addEventListener('data', (e) => this._frame(e.detail))

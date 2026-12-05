@@ -1,6 +1,7 @@
 import { replaceableTs } from './dtag.js';
 import { fragment, Reassembler, MTU_DEFAULT } from './frame.js';
 import { presenceMark, outOfOrder } from './presence-order.js';
+import { SEALED_SIGNAL } from './session-seal.js';
 
 // No relay (TURN) server is bundled: the shared public ones granted nothing when measured (2026-12-04).
 const DEFAULT_ICE_SERVERS = [
@@ -31,7 +32,7 @@ const deriveRoomId = async (namespace, room) => {
 const defaultCreatePeerConnection = (config) => new RTCPeerConnection(config);
 
 export class DataSession extends EventTarget {
-  constructor({ fsm, xstate, relayPool, auth, namespace = '', dataChannelOptions = { ordered: true }, iceServers = null, createPeerConnection = defaultCreatePeerConnection, mtu = MTU_DEFAULT, fragmentStaleMs = 10000, maxReassemblyBytes }) {
+  constructor({ fsm, xstate, relayPool, auth, namespace = '', dataChannelOptions = { ordered: true }, iceServers = null, createPeerConnection = defaultCreatePeerConnection, mtu = MTU_DEFAULT, fragmentStaleMs = 10000, maxReassemblyBytes, seal = null }) {
     super();
     if (!fsm || !xstate || !relayPool || !auth) throw new Error('DataSession: missing deps');
     this.fsm = fsm; this.xstate = xstate; this.pool = relayPool; this.auth = auth;
@@ -46,6 +47,7 @@ export class DataSession extends EventTarget {
     this.sessionStart = 0; this.presenceSeen = new Map();
     this.retrySchedule = {};
     this.displayName = '';
+    this.seal = seal; this.sealers = new Set(); this.inbox = new Map();
 
     this.mtu = mtu;
     this.fragmentStaleMs = fragmentStaleMs;
@@ -69,7 +71,7 @@ export class DataSession extends EventTarget {
     this.displayName = displayName;
     this.joinTs = Math.floor(Date.now() / 1000);
     this.sessionStart = Date.now();
-    this.presenceSeen.clear();
+    this.presenceSeen.clear(); this.sealers.clear(); this.inbox.clear();
     try {
       this.roomId = await deriveRoomId(this.namespace, room);
       this.participants.clear();
@@ -159,7 +161,7 @@ export class DataSession extends EventTarget {
     const signed = await this.auth.sign({
       kind: 30078, created_at: replaceableTs('wireweave-data:' + this.roomId),
       tags: [['d', 'wireweave-data:' + this.roomId], ['action', action], ['room', this.room], ['ns', this.namespace]],
-      content: JSON.stringify({ action, name: this.displayName, room: this.room, ts: Date.now(), since: this.sessionStart })
+      content: JSON.stringify({ action, name: this.displayName, room: this.room, ts: Date.now(), since: this.sessionStart, ...(this.seal ? { seals: 1 } : {}) })
     });
     this.pool.publish(signed);
   }
@@ -186,6 +188,7 @@ export class DataSession extends EventTarget {
     if (event.pubkey === this.auth.pubkey) return;
     let data; try { data = JSON.parse(event.content); } catch { return; }
     if (Date.now() - (data.ts || 0) > PRESENCE_EXPIRY) return;
+    if (this.seal && data.seals === 1) this.sealers.add(event.pubkey);
     const mark = presenceMark(event, data);
     if (outOfOrder(this.presenceSeen.get(event.pubkey), mark)) return;
     this.presenceSeen.set(event.pubkey, mark);
@@ -314,7 +317,26 @@ export class DataSession extends EventTarget {
   _handleSignal(event) {
     const from = event.pubkey; if (from === this.auth.pubkey) return;
     let data; try { data = JSON.parse(event.content); } catch { return; }
+    if (data?.enc === SEALED_SIGNAL) { this._openSignal(from, data); return; }
     if (!data?.type) return;
+    if (this.sealers.has(from)) { this._emit('signal-refused', { peerPubkey: from }); return; }
+    this._applySignal(from, data);
+  }
+
+  // One peer's signals are opened in the order they came. What does not open creates nothing.
+  _openSignal(from, wrapper) {
+    if (!this.seal || typeof wrapper.box !== 'string' || !this.seal.admits(from)) return;
+    const session = this.sessionStart;
+    const next = (this.inbox.get(from) || Promise.resolve()).then(async () => {
+      const data = JSON.parse(await this.seal.open(from, wrapper.box));
+      if (this.sessionStart !== session || !data?.type) return;
+      this.sealers.add(from);
+      this._applySignal(from, data);
+    }).catch(() => {});
+    this.inbox.set(from, next);
+  }
+
+  _applySignal(from, data) {
     // A relay hands a session that started again the signals of the one before: they name the session they were for.
     if (data.peerSince && data.peerSince !== this.sessionStart) return;
     if (data.since && data.since < (this.presenceSeen.get(from)?.since || 0)) return;
@@ -346,12 +368,13 @@ export class DataSession extends EventTarget {
 
   async _publishSignal(toPubkey, type, data) {
     if (!this.auth.pubkey || !this.roomId) return;
-    const d = 'wireweave-data-rtc:' + this.roomId + ':' + this.auth.pubkey + ':' + toPubkey + ':' + type + ':' + (type === 'ice' ? Date.now() : 'sdp');
-    const signed = await this.auth.sign({
-      kind: 30078, created_at: replaceableTs(d),
-      tags: [['d', d], ['p', toPubkey], ['r', this.roomId]],
-      content: JSON.stringify({ type, data, since: this.sessionStart, peerSince: this.presenceSeen.get(toPubkey)?.since || undefined })
-    });
+    const roomId = this.roomId;
+    const body = { type, data, since: this.sessionStart, peerSince: this.presenceSeen.get(toPubkey)?.since || undefined };
+    const sealed = this.sealers.has(toPubkey);
+    const stamp = type === 'ice' ? Date.now() : 'sdp';
+    const d = 'wireweave-data-rtc:' + roomId + ':' + this.auth.pubkey + ':' + toPubkey + ':' + (sealed ? await this.seal.slot(toPubkey, type + ':' + stamp) : type + ':' + stamp);
+    const content = sealed ? JSON.stringify({ v: 1, enc: SEALED_SIGNAL, box: await this.seal.seal(toPubkey, JSON.stringify(body)) }) : JSON.stringify(body);
+    const signed = await this.auth.sign({ kind: 30078, created_at: replaceableTs(d), tags: [['d', d], ['p', toPubkey], ['r', roomId]], content });
     this.pool.publish(signed);
   }
 

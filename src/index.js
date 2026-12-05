@@ -14,6 +14,7 @@ export { Soundboard, createSoundboard } from './soundboard.js';
 export { createClipBus } from './clip-bus.js';
 export { builtinClips, pcmToWav } from './soundboard-builtin.js';
 export { DataSession, createDataSession } from './data.js';
+export { sessionSeal, SEALED_SIGNAL } from './session-seal.js';
 export { TerminalGuest, createTerminalGuest } from './terminal-guest.js';
 export { StoreGuest, createStoreGuest, encodeStoreMessage, readStoreMessage } from './store-guest.js';
 export { fragment, encodeHeader, decodeHeader, Reassembler, createReassembler, MTU_DEFAULT, MAX_FRAGMENTS, maxPayloadBytes } from './frame.js';

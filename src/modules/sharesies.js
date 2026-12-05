@@ -147,10 +147,10 @@ export const SESSION_STATE = Object.freeze({
 });
 
 export class SharesiesSession extends EventTarget {
-  constructor({ dataSession, fsm, xstate, relayPool, auth, hashHex, namespace = SHARESIES_NAMESPACE, createPeerConnection, displayName = SHARESIES_GUEST_NAME, reconnectWindowMs = SHARESIES_RECONNECT_WINDOW_MS } = {}) {
+  constructor({ dataSession, fsm, xstate, relayPool, auth, hashHex, namespace = SHARESIES_NAMESPACE, createPeerConnection, displayName = SHARESIES_GUEST_NAME, reconnectWindowMs = SHARESIES_RECONNECT_WINDOW_MS, seal = null } = {}) {
     super();
     const deps = createPeerConnection ? { createPeerConnection } : {};
-    this.data = dataSession || createDataSession({ fsm, xstate, relayPool, auth, namespace, ...deps });
+    this.data = dataSession || createDataSession({ fsm, xstate, relayPool, auth, namespace, seal, ...deps });
     this.hashHex = hashHex;
     this.displayName = displayName;
     this.reconnectWindowMs = reconnectWindowMs;
