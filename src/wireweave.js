@@ -97,7 +97,7 @@ export const createWireweave = ({
       mayCancel: (cid, pubkey, author) => policy.decide(sid, pubkey, 'manage-messages', { channel: cid, target: author }).allow,
     }),
   });
-  const polls = createPolls({ relayPool: pool, auth });
+  const polls = createPolls({ relayPool: pool, auth, nostrTools });
   const pins = createPins({ relayPool: pool, auth });
   const selfRoles = createSelfRoles({ relayPool: pool, auth });
   const presence = createPresence({ relayPool: pool, auth });
@@ -176,12 +176,20 @@ export const createWireweave = ({
   unread.gate = (serverId, channelId, event) => chat._refuses(serverId, channelId, event) || bans.botRefuses(serverId, channelId, event.pubkey, event.created_at);
   policy.addEventListener('updated', () => { chat.pruneRefused(); chat.repace(); reactions.refresh(); forum.refresh(); });
   policy.addEventListener('updated', (e) => { events.rulesChanged(e.detail.serverId); polls.rulesChanged(); });
-  polls.refused = (pubkey, atSec) => {
-    const { serverId, channelId } = chat.getChannelContext();
-    return !!serverId && !!channelId && unwelcome(serverId, channelId, { pubkey, created_at: atSec });
+  // A vote counts from someone who could post in the poll's channel when voting. A poll without a message to say
+  // where it is, is taken to be where the reader is.
+  const pollPlace = (meta) => (meta?.serverId ? meta : chat.getChannelContext());
+  polls.rules = {
+    refused: (meta, pubkey, atSec) => {
+      const { serverId, channelId } = pollPlace(meta);
+      return !!serverId && !!channelId && (unwelcome(serverId, channelId, { pubkey, created_at: atSec }) || bans.refuses(serverId, channelId, pubkey, 'send', atSec));
+    },
+    mayClose: (meta, pubkey) => policy.decide(meta.serverId, pubkey, 'manage-messages', { channel: meta.channelId, target: meta.author }).allow,
+    holds: (serverId, pubkey, roles) => (policy.state(serverId).members.get(pubkey) || []).some((id) => roles.includes(id)),
   };
   const audit = createAudit({ relayPool: pool, auth, policy, nostrTools });
   events.audit = audit;
+  polls.audit = audit;
   events.sealed = (sid, cid) => isPrivate(sid, cid);
   const files = createFiles({
     relayPool: pool, auth, policy, bans, media, audit, nostrTools, refused: (sid, cid, event) => chat._refuses(sid, cid, event),
