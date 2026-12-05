@@ -7,12 +7,17 @@ const LATE_MS = 1500;
 
 let seq = 0;
 
+// The wait is for silence: a long page still arriving, or a device busy checking signatures, is not a relay giving up.
 const once = (pool, url, filter, timeoutMs) => new Promise((done) => {
   const id = 'policy-page-' + (++seq);
   const found = [];
   let answered = false;
-  const finish = pool.eoseFromAll(() => { pool.unsubscribe(id); done({ found, answered }); }, timeoutMs);
-  pool.subscribe(id, [filter], (event) => found.push(event), (from, asked) => { answered = true; finish(from, asked); }, url ? { only: url } : {});
+  let timer = null;
+  const end = () => { clearTimeout(timer); pool.unsubscribe(id); done({ found, answered }); };
+  const wait = () => { clearTimeout(timer); timer = setTimeout(end, timeoutMs); };
+  const finish = pool.eoseFromAll(end);
+  wait();
+  pool.subscribe(id, [filter], (event) => { found.push(event); wait(); }, (from, asked) => { answered = true; finish(from, asked); }, url ? { only: url } : {});
 });
 
 export const matches = (filter, event) => (!filter.kinds || filter.kinds.includes(event.kind))

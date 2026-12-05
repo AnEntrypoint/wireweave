@@ -36,6 +36,8 @@ const objectKey = (server, event) => {
   return d.startsWith(head) ? { ns, key: d.slice(head.length) } : null;
 };
 
+export const isPolicyRecord = (server, event) => objectKey(server, event) !== null;
+
 const index = (events, server, now, verify) => {
   const byNs = new Map();
   const limit = Math.floor(now / 1000) + FUTURE_SKEW_S;
