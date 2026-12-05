@@ -22,7 +22,10 @@ const DEFAULT_ICE_SERVERS = [
 let ICE_SERVERS = DEFAULT_ICE_SERVERS;
 export const setIceServers = (list) => { if (Array.isArray(list) && list.length) ICE_SERVERS = list; };
 export const getIceServers = () => ICE_SERVERS.slice();
-const hasTurnServer = () => ICE_SERVERS.some(s => (Array.isArray(s.urls) ? s.urls : [s.urls]).some(u => typeof u === 'string' && (u.startsWith('turn:') || u.startsWith('turns:'))));
+const isTurnUrl = (u) => typeof u === 'string' && (u.startsWith('turn:') || u.startsWith('turns:'));
+// Relay-only calls are given nothing but relay servers: a STUN server in the list would still be shown the caller's address.
+const relayServers = () => ICE_SERVERS.flatMap((s) => { const urls = (Array.isArray(s.urls) ? s.urls : [s.urls]).filter(isTurnUrl); return urls.length ? [{ ...s, urls }] : []; });
+const RELAY_ONLY_NEEDS_SERVER = 'Relay-only calls need a relay server. Add one in Voice & Audio settings, or turn relay-only calls off.';
 
 const PRESENCE_LIVE_MS = 30000;
 const HUB_DISCONNECT_MS = 3000;
@@ -115,9 +118,12 @@ export class VoiceSession extends EventTarget {
   }
 
   setForceRelay(on) {
+    const was = this.forceRelay;
     this.forceRelay = !!on;
-
-    if (this.forceRelay && !hasTurnServer()) this._emit('media-warning', { message: 'Force TURN is enabled but no TURN server is configured -- voice connections will fail to establish. Disable Force TURN or configure a TURN server via setIceServers().' });
+    if (this.forceRelay === was) return;
+    if (this.forceRelay) this._lastReflexive = null;
+    if (this.roomId) this._emit('media-warning', { message: 'Leave the call and join again for the relay-only choice to apply to everyone in it.' });
+    else if (this.forceRelay && !relayServers().length) this._emit('media-warning', { message: RELAY_ONLY_NEEDS_SERVER });
   }
 
   setMicSensitivity(rms) {
@@ -314,6 +320,7 @@ export class VoiceSession extends EventTarget {
 
   async connect(channelName, { displayName = 'Guest' } = {}) {
     if (!this._may(this.auth.pubkey, 'voice-join', channelName)) { this._emit('removed', { reason: 'permission' }); return; }
+    if (this.forceRelay && !relayServers().length) { this._emit('removed', { reason: 'relay-server', message: RELAY_ONLY_NEEDS_SERVER }); return; }
     if (!this.actor) this._initActor();
     if (!this.actor.getSnapshot().can({ type: 'connect' })) await this.disconnect();
     const epoch = ++this._epoch;
@@ -891,7 +898,7 @@ export class VoiceSession extends EventTarget {
   }
 
   _reflexiveAddrs() {
-    return this._lastReflexive ? [this._lastReflexive] : [];
+    return this._lastReflexive && !this.forceRelay ? [this._lastReflexive] : [];
   }
 
   _noteLocalSpeaking() {
@@ -1015,6 +1022,7 @@ export class VoiceSession extends EventTarget {
     if (!peerPubkey || peerPubkey === this.auth.pubkey || this.peers.has(peerPubkey)) return;
     if (this.bans && this.serverId && (this.bans.isBanned?.(this.serverId, peerPubkey) || this.bans.isTimedOut?.(this.serverId, peerPubkey) || this.bans.isKicked?.(this.serverId, peerPubkey))) return;
     if (!this._may(peerPubkey, 'voice-join')) return;
+    if (this.forceRelay && !relayServers().length) return;
 
     if (!force && !this._sfuShouldHaveConnectionTo(peerPubkey)) return;
     this._cancelReconnect(peerPubkey);
@@ -1025,9 +1033,8 @@ export class VoiceSession extends EventTarget {
     this.peers.set(peerPubkey, peer);
     this._dbg('connect', { peer: peerPubkey.slice(0, 6), force, offerer: this.auth.pubkey > peerPubkey, hub: this.sfu.hub && this.sfu.hub.slice(0, 6) });
 
-    const relayRequested = this.forceRelay && hasTurnServer();
-    peer.relayOnly = relayRequested;
-    const pc =this.createPeerConnection({ iceServers: ICE_SERVERS, bundlePolicy: 'max-bundle', iceCandidatePoolSize: 4, iceTransportPolicy: relayRequested ? 'relay' : 'all' });
+    peer.relayOnly = this.forceRelay;
+    const pc =this.createPeerConnection({ iceServers: peer.relayOnly ? relayServers() : ICE_SERVERS, bundlePolicy: 'max-bundle', iceCandidatePoolSize: 4, iceTransportPolicy: peer.relayOnly ? 'relay' : 'all' });
     peer.pc = pc;
 
     peer.connectTimer = setTimeout(() => {
@@ -1104,6 +1111,7 @@ export class VoiceSession extends EventTarget {
       const cstr = cand.candidate || '';
       const isDirect = cstr.includes(' typ host') || cstr.includes(' typ srflx') || cstr.includes(' typ prflx');
       if (isDirect) {
+        if (peer.relayOnly) return;
         this._publishSignal(peerPubkey, 'ice', [cand]);
         return;
       }
