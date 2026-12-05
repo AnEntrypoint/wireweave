@@ -16,6 +16,8 @@ export const getIceServers = () => ICE_SERVERS.slice();
 
 const PRESENCE_EXPIRY = 300000;
 const HEARTBEAT = 30000;
+// A key costs a stranger nothing, so what is held for keys that announce is bounded: by the expiry and by number.
+export const PRESENCE_HELD_MAX = 1000;
 const DISCONNECT_GRACE = 8000;
 const OFFER_RETRY_MS = 4000;
 const OFFER_RETRIES = 5;
@@ -168,7 +170,11 @@ export class DataSession extends EventTarget {
 
   _startHeartbeat() {
     this._stopHeartbeat();
-    this.heartbeat = setInterval(() => { if (this.actor?.getSnapshot().matches('connected')) this._publishPresence('heartbeat'); }, HEARTBEAT);
+    this.heartbeat = setInterval(() => {
+      if (!this.actor?.getSnapshot().matches('connected')) return;
+      if (this._prune()) this._emit('participants', { list: this.getParticipants() });
+      this._publishPresence('heartbeat');
+    }, HEARTBEAT);
   }
   _stopHeartbeat() { if (this.heartbeat) { clearInterval(this.heartbeat); this.heartbeat = null; } }
 
@@ -191,14 +197,46 @@ export class DataSession extends EventTarget {
     if (this.seal && data.seals === 1) this.sealers.add(event.pubkey);
     const mark = presenceMark(event, data);
     if (outOfOrder(this.presenceSeen.get(event.pubkey), mark)) return;
-    this.presenceSeen.set(event.pubkey, mark);
+    this.presenceSeen.delete(event.pubkey);
+    this.presenceSeen.set(event.pubkey, { ...mark, heard: Date.now() });
     const shortId = 'nostr-' + event.pubkey.slice(0, 12);
     if (data.action === 'leave') { this.participants.delete(shortId); this._closePeer(event.pubkey); }
     else if (!this.participants.has(shortId)) {
       this.participants.set(shortId, { identity: data.name || event.pubkey.slice(0, 8), isLocal: false, connectionQuality: 'connecting' });
       this._maybeConnect(event.pubkey);
     } else if (!this.peers.has(event.pubkey)) this._maybeConnect(event.pubkey);
+    this._prune();
     this._emit('participants', { list: this.getParticipants() });
+  }
+
+  _linked(pk) {
+    const peer = this.peers.get(pk);
+    return !!peer && (peer.pc?.connectionState === 'connected' || peer.dc?.readyState === 'open');
+  }
+
+  _forget(pk) {
+    this.presenceSeen.delete(pk); this.sealers?.delete(pk);
+    if (this.retrySchedule) this._cancelReconnect(pk);
+    if (this.peers.has(pk)) this._closePeer(pk);
+    return this.participants.delete('nostr-' + pk.slice(0, 12));
+  }
+
+  // presenceSeen is kept in the order keys were last heard. A connected peer is never forgotten, so the order of its
+  // presence holds; past the limit, keys nothing was started with go first.
+  _prune(now = Date.now()) {
+    let left = false;
+    for (const [pk, seen] of this.presenceSeen) {
+      if (now - seen.heard <= PRESENCE_EXPIRY) break;
+      if (!this._linked(pk)) left = this._forget(pk) || left;
+    }
+    for (const spare of [(pk) => !this.peers.has(pk), (pk) => !this._linked(pk)]) {
+      if (this.presenceSeen.size <= PRESENCE_HELD_MAX) break;
+      for (const pk of this.presenceSeen.keys()) {
+        if (spare(pk)) left = this._forget(pk) || left;
+        if (this.presenceSeen.size <= PRESENCE_HELD_MAX) break;
+      }
+    }
+    return left;
   }
 
   _maybeConnect(peerPubkey) {
@@ -332,7 +370,7 @@ export class DataSession extends EventTarget {
       if (this.sessionStart !== session || !data?.type) return;
       this.sealers.add(from);
       this._applySignal(from, data);
-    }).catch(() => {});
+    }).catch(() => {}).finally(() => { if (this.inbox.get(from) === next) this.inbox.delete(from); });
     this.inbox.set(from, next);
   }
 
