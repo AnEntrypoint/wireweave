@@ -32,7 +32,7 @@ const deriveRoomId = async (namespace, room) => {
 const defaultCreatePeerConnection = (config) => new RTCPeerConnection(config);
 
 export class DataSession extends EventTarget {
-  constructor({ fsm, xstate, relayPool, auth, namespace = '', dataChannelOptions = { ordered: true }, iceServers = null, createPeerConnection = defaultCreatePeerConnection, mtu = MTU_DEFAULT, fragmentStaleMs = 10000, maxReassemblyBytes, seal = null }) {
+  constructor({ fsm, xstate, relayPool, auth, namespace = '', dataChannelOptions = { ordered: true }, iceServers = null, createPeerConnection = defaultCreatePeerConnection, mtu = MTU_DEFAULT, fragmentStaleMs = 10000, maxReassemblyBytes, seal = null, claim = null }) {
     super();
     if (!fsm || !xstate || !relayPool || !auth) throw new Error('DataSession: missing deps');
     this.fsm = fsm; this.xstate = xstate; this.pool = relayPool; this.auth = auth;
@@ -47,7 +47,7 @@ export class DataSession extends EventTarget {
     this.sessionStart = 0; this.presenceSeen = new Map();
     this.retrySchedule = {};
     this.displayName = '';
-    this.seal = seal; this.sealers = new Set(); this.inbox = new Map();
+    this.seal = seal; this.sealers = new Set(); this.inbox = new Map(); this.claim = claim;
 
     this.mtu = mtu;
     this.fragmentStaleMs = fragmentStaleMs;
@@ -161,7 +161,7 @@ export class DataSession extends EventTarget {
     const signed = await this.auth.sign({
       kind: 30078, created_at: replaceableTs('wireweave-data:' + this.roomId),
       tags: [['d', 'wireweave-data:' + this.roomId], ['action', action], ['room', this.room], ['ns', this.namespace]],
-      content: JSON.stringify({ action, name: this.displayName, room: this.room, ts: Date.now(), since: this.sessionStart, ...(this.seal ? { seals: 1 } : {}) })
+      content: JSON.stringify({ action, name: this.displayName, room: this.room, ts: Date.now(), since: this.sessionStart, ...(this.seal ? { seals: 1 } : {}), ...(this.claim ? { claim: this.claim } : {}) })
     });
     this.pool.publish(signed);
   }
