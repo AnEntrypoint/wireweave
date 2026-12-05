@@ -5,7 +5,6 @@ import { WebSocketServer } from 'ws'
 import { EphemeralRelay } from '../src/ephemeral-relay.js'
 import { TerminalGuest } from '../src/terminal-guest.js'
 import { readPresenceClaim } from '../src/presence-claim.js'
-import { roomForHost } from '../src/capabilities/guest.js'
 
 const pause = (ms) => new Promise((r) => setTimeout(r, ms))
 const until = async (fn) => { for (let i = 0; i < 150; i++) { if (fn()) return true; await pause(30) } return false }
@@ -22,6 +21,11 @@ test('presence-claim: a guest says in presence, to the host alone, that it holds
   const guest = new TerminalGuest({ delegation, nostrTools, xstate: { createActor: actor }, fsm: { dataMachine: {}, peerMachine: {} }, sign: async (template) => nostrTools.finalizeEvent(template, user.secret) })
   try {
     await guest.join()
+    assert.ok(await until(() => guest.pool.connectedCount() === 1 && guest.data.roomId))
+    for (let i = 0; i < 40; i++) guest.pool.publish(nostrTools.finalizeEvent({ kind: 30078, created_at: Math.floor(Date.now() / 1000), tags: [['d', 'wireweave-data:' + guest.data.roomId]], content: JSON.stringify({ action: 'join', name: 'x', ts: Date.now() }) }, pair().secret))
+    await pause(1200)
+    assert.ok(relay.events.length >= 40, 'the relay holds what strangers sent')
+    assert.deepEqual([...guest.data.participants.keys()].filter((k) => k.startsWith('nostr-')), [], 'what strangers left in the room is not taken in')
     const room = 'wireweave-data:'
     const said = () => relay.events.find((e) => e.tags.some((t) => t[0] === 'd' && t[1].startsWith(room)) && e.pubkey === guest.auth.pubkey)
     assert.ok(await until(said), 'the guest announced itself')
@@ -36,7 +40,6 @@ test('presence-claim: a guest says in presence, to the host alone, that it holds
     assert.equal(readPresenceClaim({ ...asked, secretKey: pair().secret }), null, 'read by another host')
     assert.equal(readPresenceClaim({ ...asked, session: 'cd'.repeat(32) }), null, 'shown to another share')
     assert.equal(readPresenceClaim({ ...asked, now: Date.now() + 13 * 3600 * 1000 }), null, 'after the pass ran out')
-    assert.ok(await roomForHost(host.key))
     console.log('presence content with a claim: ' + presence.content.length + ' bytes, claim ' + JSON.stringify(content.claim).length)
   } finally {
     guest.leave()

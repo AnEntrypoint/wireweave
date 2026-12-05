@@ -55,7 +55,7 @@ export class TerminalGuest extends EventTarget {
       this._set('connecting')
       this.pool = new RelayPool({ relays: delegation.relays, verifyEvent: nostrTools.verifyEvent, autoRotate: false, fallbackRelays: [] })
       this.pool.connect()
-      this.data = createDataSession({ fsm: this.fsm, xstate: this.xstate, relayPool: this.pool, auth: this.auth, namespace: NAMESPACE, maxReassemblyBytes: 0, seal: sessionSeal({ nostrTools, secretKey: this.auth.privkey, admits: (peer) => peer === delegation.host }), claim: presenceClaim({ nostrTools, secretKey: this.auth.privkey, host: delegation.host, pass: this.pass }), ...(this.createPeerConnection ? { createPeerConnection: this.createPeerConnection } : {}) })
+      this.data = createDataSession({ fsm: this.fsm, xstate: this.xstate, relayPool: this.pool, auth: this.auth, namespace: NAMESPACE, maxReassemblyBytes: 0, seal: sessionSeal({ nostrTools, secretKey: this.auth.privkey, admits: (peer) => peer === delegation.host }), presenceFrom: [delegation.host], claim: presenceClaim({ nostrTools, secretKey: this.auth.privkey, host: delegation.host, pass: this.pass }), ...(this.createPeerConnection ? { createPeerConnection: this.createPeerConnection } : {}) })
       const connect = this.data._maybeConnect.bind(this.data)
       this.data._maybeConnect = (peer) => { if (peer !== delegation.host || this.state === 'ended') return; if (this.stage === STAGES.finding) this.stage = STAGES.linking; connect(peer) }
       this.data.addEventListener('peer-open', (e) => { if (e.detail.peerPubkey === delegation.host) this.stage = STAGES.admission })

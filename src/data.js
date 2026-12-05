@@ -32,7 +32,7 @@ const deriveRoomId = async (namespace, room) => {
 const defaultCreatePeerConnection = (config) => new RTCPeerConnection(config);
 
 export class DataSession extends EventTarget {
-  constructor({ fsm, xstate, relayPool, auth, namespace = '', dataChannelOptions = { ordered: true }, iceServers = null, createPeerConnection = defaultCreatePeerConnection, mtu = MTU_DEFAULT, fragmentStaleMs = 10000, maxReassemblyBytes, seal = null, claim = null }) {
+  constructor({ fsm, xstate, relayPool, auth, namespace = '', dataChannelOptions = { ordered: true }, iceServers = null, createPeerConnection = defaultCreatePeerConnection, mtu = MTU_DEFAULT, fragmentStaleMs = 10000, maxReassemblyBytes, seal = null, claim = null, presenceFrom = null }) {
     super();
     if (!fsm || !xstate || !relayPool || !auth) throw new Error('DataSession: missing deps');
     this.fsm = fsm; this.xstate = xstate; this.pool = relayPool; this.auth = auth;
@@ -47,7 +47,7 @@ export class DataSession extends EventTarget {
     this.sessionStart = 0; this.presenceSeen = new Map();
     this.retrySchedule = {};
     this.displayName = '';
-    this.seal = seal; this.sealers = new Set(); this.inbox = new Map(); this.claim = claim;
+    this.seal = seal; this.sealers = new Set(); this.inbox = new Map(); this.claim = claim; this.presenceFrom = presenceFrom;
 
     this.mtu = mtu;
     this.fragmentStaleMs = fragmentStaleMs;
@@ -174,7 +174,7 @@ export class DataSession extends EventTarget {
 
   _subscribePresence() {
     this.pool.subscribe('data-presence-' + this.roomId,
-      [{ kinds: [30078], '#d': ['wireweave-data:' + this.roomId] }],
+      [{ kinds: [30078], '#d': ['wireweave-data:' + this.roomId], ...(this.presenceFrom ? { authors: this.presenceFrom } : {}) }],
       (event) => this._onPresence(event));
   }
 

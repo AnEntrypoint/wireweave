@@ -81,7 +81,7 @@ export class StoreGuest extends EventTarget {
     this._set('connecting')
     this.pool = new RelayPool({ relays: delegation.relays, verifyEvent: nostrTools.verifyEvent, autoRotate: false, fallbackRelays: [] })
     this.pool.connect()
-    this.data = createDataSession({ fsm: this.fsm, xstate: this.xstate, relayPool: this.pool, auth: this.auth, namespace: NAMESPACE, maxReassemblyBytes: 0, seal: sessionSeal({ nostrTools, secretKey: this.auth.privkey, admits: (peer) => peer === this.store }), claim: presenceClaim({ nostrTools, secretKey: this.auth.privkey, host: this.store, pass: this.pass }), ...(this.createPeerConnection ? { createPeerConnection: this.createPeerConnection } : {}) })
+    this.data = createDataSession({ fsm: this.fsm, xstate: this.xstate, relayPool: this.pool, auth: this.auth, namespace: NAMESPACE, maxReassemblyBytes: 0, seal: sessionSeal({ nostrTools, secretKey: this.auth.privkey, admits: (peer) => peer === this.store }), presenceFrom: [this.store], claim: presenceClaim({ nostrTools, secretKey: this.auth.privkey, host: this.store, pass: this.pass }), ...(this.createPeerConnection ? { createPeerConnection: this.createPeerConnection } : {}) })
     const connect = this.data._maybeConnect.bind(this.data)
     this.data._maybeConnect = (peer) => { if (peer === this.store && this.state !== 'ended') connect(peer) }
     this.data.addEventListener('data', (e) => this._frame(e.detail))
