@@ -52,7 +52,9 @@ test('to a peer that showed a stay key nothing readable is sent; to one that sho
   await self._publishSignal(old, 'offer', { sdp: 'v=0' });
   const [shut, open] = sent;
   assert.ok(!/secret|10\.1\.2\.3|203\.0\.113\.7|offer/.test(shut.content + shut.tags.find((t) => t[0] === 'd')[1]));
-  assert.deepEqual(JSON.parse(open.content), { type: 'offer', data: { sdp: 'v=0' }, since: 5 });
+  const { n, ...plain } = JSON.parse(open.content);
+  assert.deepEqual(plain, { type: 'offer', data: { sdp: 'v=0' }, since: 5 });
+  assert.ok(n > 0);
   assert.ok(open.tags.find((t) => t[0] === 'd')[1].endsWith(':offer:sdp'));
   for (const e of sent) assert.ok(Number(e.tags.find((t) => t[0] === 'expiration')[1]) > Date.now() / 1000 + 86000);
 });
