@@ -106,3 +106,17 @@ test('negotiation: candidates gathered together are one signal', (t) => {
   t.mock.timers.tick(200)
   assert.equal(published.filter(([, type]) => type === 'ice').length, 1)
 })
+
+test('negotiation: an offer that has no answer yet is not restarted after 8 s', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const { pc, closed, base } = connecting(them, me)
+  const restarted = []
+  base._doIceRestart = () => restarted.push(1)
+  pc.signalingState = 'have-local-offer'
+  t.mock.timers.tick(8000)
+  t.mock.timers.tick(12000)
+  assert.equal(restarted.length, 0)
+  t.mock.timers.tick(11000)
+  assert.equal(restarted.length, 1)
+  assert.deepEqual(closed, [])
+})

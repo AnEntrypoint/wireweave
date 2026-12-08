@@ -1058,11 +1058,7 @@ export class VoiceSession extends EventTarget {
     const pc =this.createPeerConnection({ iceServers: peer.relayOnly ? relayServers() : ICE_SERVERS, bundlePolicy: 'max-bundle', iceCandidatePoolSize: 4, iceTransportPolicy: peer.relayOnly ? 'relay' : 'all' });
     peer.pc = pc;
 
-    peer.connectTimer = setTimeout(() => {
-      peer.connectTimer = null;
-      if (pc.connectionState === 'connected') return;
-      this._doIceRestart(peer, peerPubkey, fsmActor);
-    }, this.auth.pubkey > peerPubkey ? CONNECT_TIMEOUT : ANSWER_TIMEOUT);
+    this._armConnectTimer(peer, peerPubkey, fsmActor, this.auth.pubkey > peerPubkey ? CONNECT_TIMEOUT : ANSWER_TIMEOUT);
     const isOfferer = this.auth.pubkey > peerPubkey;
     if (isOfferer) {
       const out = outStream(this);
@@ -1154,6 +1150,16 @@ export class VoiceSession extends EventTarget {
       fsmActor.send({ type: 'offer' });
       pc.createOffer().then(o => { o.sdp = this._mungeDtx(o.sdp); return pc.setLocalDescription(o).then(() => { this._dbg('offer', { peer: peerPubkey.slice(0, 6), n: 0 }); this._publishSignal(peerPubkey, 'offer', o); this._armOfferRetry(peer, peerPubkey, o, 1); this._armGatherWatch(peer, peerPubkey); }); }).catch((e) => this._dbg('offer-fail', { peer: peerPubkey.slice(0, 6), err: String(e && e.message).slice(0, 80) }));
     }
+  }
+
+  // An offer nobody has answered yet is slow signalling, not a failed route: restarting would void the answer in flight.
+  _armConnectTimer(peer, peerPubkey, fsmActor, wait, waited = wait) {
+    peer.connectTimer = setTimeout(() => {
+      peer.connectTimer = null;
+      if (peer.pc.connectionState === 'connected') return;
+      if (peer.pc.signalingState === 'have-local-offer' && !peer.remoteDescSet && waited < ANSWER_TIMEOUT) { this._armConnectTimer(peer, peerPubkey, fsmActor, ANSWER_TIMEOUT - waited, ANSWER_TIMEOUT); return; }
+      this._doIceRestart(peer, peerPubkey, fsmActor);
+    }, wait);
   }
 
   _armGatherWatch(peer, peerPubkey) {
