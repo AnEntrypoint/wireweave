@@ -13,6 +13,7 @@ import { createServers } from './servers.js';
 import { createMessageBus } from './message.js';
 import { createBans } from './bans.js';
 import { createAudit } from './audit.js';
+import { createAppeals } from './appeals.js';
 import { createAutoMod } from './automod.js';
 import { parseTurnList, useTurnServers, turnServersInUse, probeRelay } from './ice.js';
 import { createRoles } from './roles.js';
@@ -202,6 +203,7 @@ export const createWireweave = ({
     },
   });
   for (const [source, said] of [[policy, 'updated'], [bans, 'health']]) source.addEventListener(said, () => files.dispatchEvent(new CustomEvent('changed', { detail: {} })));
+  const appeals = createAppeals({ relayPool: pool, auth, policy, bans, audit, nostrTools });
   bans.audit = audit; roles.audit = audit; invites.audit = audit; chat.audit = audit;
   const automod = createAutoMod({ relayPool: pool, auth, policy, bans, invites, audit });
   const remote = nip46 ? createRemoteSigner({ auth, nostrTools, nip46, storage }) : null;
@@ -300,7 +302,7 @@ export const createWireweave = ({
   };
 
   const api = {
-    files, dmFile, voiceSettings, voiceVideo, voiceQuality, mentions, privateSessions, pool, auth, fsm, message, bans, roles, policy, invites, audit, automod, ice: { parseTurnList, useTurnServers, turnServersInUse, probeRelay }, settings, pages, media, channels, servers, chat, reactions, mutes, unread, forum, pins, selfRoles, presence, soundboard, membership, events, polls, account, remote, modules,
+    files, dmFile, voiceSettings, voiceVideo, voiceQuality, mentions, privateSessions, pool, auth, fsm, message, bans, roles, policy, invites, audit, appeals, automod, ice: { parseTurnList, useTurnServers, turnServersInUse, probeRelay }, settings, pages, media, channels, servers, chat, reactions, mutes, unread, forum, pins, selfRoles, presence, soundboard, membership, events, polls, account, remote, modules,
     get voice() { return voice; },
     ensureVoice,
     get dm() { return dm; },

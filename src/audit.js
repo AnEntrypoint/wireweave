@@ -13,7 +13,7 @@ export const AUDIT_TYPES = Object.freeze({
   ban: 'ban', unban: 'ban', 'server-kick': 'ban', timeout: 'timeout', 'timeout-lifted': 'timeout', mute: 'mute', unmute: 'mute',
   'voice-disconnect': 'kick', 'voice-moderate': 'voice-moderate', nickname: 'nicknames', role: 'manage-roles', 'role-deleted': 'manage-roles',
   'member-roles': 'manage-roles', 'channel-permissions': 'manage-roles', rules: 'owner', admit: 'admit', refuse: 'admit',
-  'message-deleted': 'manage-messages', 'event-cancelled': 'manage-messages', 'poll-closed': 'manage-messages', 'file-removed': 'manage-messages', 'report-resolved': 'manage-messages', 'bot-granted': 'cap-host:bot', 'bot-revoked': 'cap-host:bot',
+  'message-deleted': 'manage-messages', 'event-cancelled': 'manage-messages', 'poll-closed': 'manage-messages', 'file-removed': 'manage-messages', 'report-resolved': 'manage-messages', 'appeal-answered': 'appeal', 'bot-granted': 'cap-host:bot', 'bot-revoked': 'cap-host:bot',
   'bot-started': 'bot', 'bot-stopped': 'bot', 'bot-refused': 'bot', 'bot-limited': 'bot',
   'store-granted': 'cap-host:store', 'store-revoked': 'cap-host:store', 'store-started': 'store', 'store-deposit': 'store', 'store-delete': 'store', 'store-refused': 'store'
 });
@@ -120,7 +120,7 @@ export class Audit extends EventTarget {
       }
       if (state.bots.has(event.pubkey) || state.stores.has(event.pubkey)) { unreadable++; continue; }
       const sharer = sessions.get(event.pubkey);
-      const bit = AUDIT_TYPES[body.type];
+      const bit = AUDIT_TYPES[body.type] === 'appeal' ? (String(body.detail).startsWith('ban ') ? 'ban' : 'timeout') : AUDIT_TYPES[body.type];
       const holds = event.pubkey === state.owner || (bit !== 'owner' && bit && !state.banned.has(event.pubkey) && bitsOf(state, event.pubkey).has(bit));
       // 'none' is a key nobody ever gave a role by member event: anyone can address an entry to a reader, so it is marked, not trusted.
       const standing = sharer || holds ? 'holds' : state.members.has(event.pubkey) ? 'lapsed' : 'none';

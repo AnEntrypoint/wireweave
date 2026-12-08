@@ -32,6 +32,7 @@ export * as policy from './policy/index.js';
 export * as capabilities from './capabilities/index.js';
 export { cleanPicture, withoutDetails } from './image-metadata.js';
 export * as reports from './reports.js';
+export { Appeals, createAppeals, APPEAL_TEXT_MAX, APPEAL_NOTE_MAX } from './appeals.js';
 export { Pins, createPins } from './pins.js';
 export { SelfRoles, createSelfRoles } from './selfroles.js';
 export { Presence, createPresence, PRESENCE_STATUSES } from './presence.js';
