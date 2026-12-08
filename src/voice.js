@@ -7,6 +7,7 @@ import { buildClipBus, disposeClipBus, outStream, playClip, clipReadiness, repla
 import { createStreamTap } from './vad/stream-tap.js';
 import { deriveRoomId } from './voice-room-id.js';
 import { SEALED_VOICE, VOICE_SIGNAL_TTL_S, voiceStay } from './voice-seal.js';
+import { restartsIce } from './restart-ice.js';
 import { ufragOf, candidateFits, heldFor, offerOrder } from './voice-negotiation.js';
 import { SPEAKER_ACTIVE_RMS, frameRms, isActive, stepSpeaking, meterLevel } from './voice-activity.js';
 import { DC_CHUNK_MAX, encodeJson, encodeBytes, decodeFrame, beginSegment, addSegmentPart, finishSegment } from './voice-segment-frames.js';
@@ -1250,8 +1251,8 @@ export class VoiceSession extends EventTarget {
     if (peer.connectTimer) { clearTimeout(peer.connectTimer); peer.connectTimer = null; }
     peer.failCount++;
     this._setConnectionQuality(peerPubkey, 'poor');
-    if (peer.failCount <= 1 && this.auth.pubkey > peerPubkey) {
-      fsmActor.send({ type: 'restart' }); pc.restartIce();
+    if (peer.failCount <= 1 && this.auth.pubkey > peerPubkey && restartsIce(pc)) {
+      fsmActor.send({ type: 'restart' });
 
       peer.connectTimer = setTimeout(() => {
         peer.connectTimer = null;

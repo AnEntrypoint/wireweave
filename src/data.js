@@ -2,6 +2,8 @@ import { replaceableTs } from './dtag.js';
 import { fragment, Reassembler, MTU_DEFAULT } from './frame.js';
 import { presenceMark, outOfOrder } from './presence-order.js';
 import { SEALED_SIGNAL } from './session-seal.js';
+import { restartsIce } from './restart-ice.js';
+import { ufragOf, candidateFits, heldFor, offerOrder } from './voice-negotiation.js';
 
 // No relay (TURN) server is bundled: the shared public ones granted nothing when measured (2026-12-04).
 const DEFAULT_ICE_SERVERS = [
@@ -19,6 +21,8 @@ const HEARTBEAT = 30000;
 // A key costs a stranger nothing, so what is held for keys that announce is bounded: by the expiry and by number.
 export const PRESENCE_HELD_MAX = 1000;
 const DISCONNECT_GRACE = 8000;
+const ANSWER_TIMEOUT = 30000;
+const CANDIDATE_BATCH_MS = 150;
 const OFFER_RETRY_MS = 4000;
 const OFFER_RETRIES = 5;
 const DC_LABEL = 'wireweave-data';
@@ -47,6 +51,7 @@ export class DataSession extends EventTarget {
     this.peers = new Map(); this.participants = new Map();
     this.heartbeat = null; this.joinTs = 0;
     this.sessionStart = 0; this.presenceSeen = new Map();
+    this._early = heldFor(); this._offers = offerOrder();
     this.retrySchedule = {};
     this.displayName = '';
     this.seal = seal; this.sealers = new Set(); this.inbox = new Map(); this.claim = claim; this.presenceFrom = presenceFrom;
@@ -74,6 +79,7 @@ export class DataSession extends EventTarget {
     this.joinTs = Math.floor(Date.now() / 1000);
     this.sessionStart = Date.now();
     this.presenceSeen.clear(); this.sealers.clear(); this.inbox.clear();
+    this._early?.clear(); this._offers?.clear();
     try {
       this.roomId = await deriveRoomId(this.namespace, room);
       this.participants.clear();
@@ -216,6 +222,7 @@ export class DataSession extends EventTarget {
 
   _forget(pk) {
     this.presenceSeen.delete(pk); this.sealers?.delete(pk);
+    this._early?.forget(pk); this._offers?.forget(pk);
     if (this.retrySchedule) this._cancelReconnect(pk);
     if (this.peers.has(pk)) this._closePeer(pk);
     return this.participants.delete('nostr-' + pk.slice(0, 12));
@@ -245,7 +252,7 @@ export class DataSession extends EventTarget {
     const fsmActor = this.xstate.createActor(this.fsm.peerMachine);
     fsmActor.subscribe((snap) => { const p = this.peers.get(peerPubkey); if (p) p.state = snap.value; });
     fsmActor.start();
-    const peer = { pc: null, dc: null, dcUnreliable: null, reassembler: new Reassembler({ staleMs: this.fragmentStaleMs, maxBytes: this.maxReassemblyBytes }), pendingCandidates: [], bufferedCandidates: [], iceTimer: null, sentFirstCandidate: false, disconnectTimer: null, failCount: 0, state: 'new', fsm: fsmActor, remoteDescSet: false };
+    const peer = { pc: null, dc: null, dcUnreliable: null, reassembler: new Reassembler({ staleMs: this.fragmentStaleMs, maxBytes: this.maxReassemblyBytes }), pendingCandidates: [], iceTimer: null, disconnectTimer: null, giveUpTimer: null, failCount: 0, state: 'new', fsm: fsmActor, remoteDescSet: false };
     this.peers.set(peerPubkey, peer);
     const pc = this.createPeerConnection({ iceServers: this.iceServers, bundlePolicy: 'max-bundle', iceCandidatePoolSize: 4, iceTransportPolicy: 'all' });
     peer.pc = pc;
@@ -258,14 +265,8 @@ export class DataSession extends EventTarget {
     pc.onicecandidate = (ev) => {
       if (!ev.candidate) return;
 
-      if (!peer.sentFirstCandidate) {
-        peer.sentFirstCandidate = true;
-        this._publishSignal(peerPubkey, 'ice', [ev.candidate.toJSON()]);
-        return;
-      }
       peer.pendingCandidates.push(ev.candidate.toJSON());
-      if (peer.iceTimer) clearTimeout(peer.iceTimer);
-      peer.iceTimer = setTimeout(() => { if (peer.pendingCandidates.length) { this._publishSignal(peerPubkey, 'ice', peer.pendingCandidates.splice(0)); peer.iceTimer = null; } }, 500);
+      if (!peer.iceTimer) peer.iceTimer = setTimeout(() => { peer.iceTimer = null; if (peer.pendingCandidates.length) this._publishSignal(peerPubkey, 'ice', peer.pendingCandidates.splice(0)); }, CANDIDATE_BATCH_MS);
     };
     pc.onicegatheringstatechange = () => {
       if (pc.iceGatheringState === 'complete') {
@@ -280,6 +281,7 @@ export class DataSession extends EventTarget {
         peer.failCount = 0; this._cancelReconnect(peerPubkey);
         if (fsmActor.getSnapshot().can({ type: 'recv_answer' })) fsmActor.send({ type: 'recv_answer' });
         if (peer.disconnectTimer) { clearTimeout(peer.disconnectTimer); peer.disconnectTimer = null; }
+        if (peer.giveUpTimer) { clearTimeout(peer.giveUpTimer); peer.giveUpTimer = null; }
       }
       if (pc.connectionState === 'disconnected') {
         fsmActor.send({ type: 'disconnect' });
@@ -343,9 +345,18 @@ export class DataSession extends EventTarget {
   _doIceRestart(peer, peerPubkey, fsmActor) {
     const pc = peer.pc;
     if (peer.disconnectTimer) { clearTimeout(peer.disconnectTimer); peer.disconnectTimer = null; }
+    // The side that only answers cannot restart: closing under the offerer's restart would void it.
+    if (this.auth.pubkey < peerPubkey) {
+      if (!peer.giveUpTimer) peer.giveUpTimer = setTimeout(() => {
+        peer.giveUpTimer = null;
+        if (this.peers.get(peerPubkey) !== peer || pc.connectionState === 'connected') return;
+        this._closePeer(peerPubkey); this._scheduleReconnect(peerPubkey, ++peer.failCount);
+      }, ANSWER_TIMEOUT);
+      return;
+    }
     peer.failCount++;
-    if (peer.failCount <= 1 && this.auth.pubkey > peerPubkey) {
-      fsmActor.send({ type: 'restart' }); pc.restartIce();
+    if (peer.failCount <= 1 && restartsIce(pc)) {
+      fsmActor.send({ type: 'restart' });
       pc.createOffer({ iceRestart: true })
         .then(o => pc.setLocalDescription(o).then(() => this._publishSignal(peerPubkey, 'offer', o)))
         .catch(() => this._closePeer(peerPubkey));
@@ -378,18 +389,21 @@ export class DataSession extends EventTarget {
     // A relay hands a session that started again the signals of the one before: they name the session they were for.
     if (data.peerSince && data.peerSince !== this.sessionStart) return;
     if (data.since && data.since < (this.presenceSeen.get(from)?.since || 0)) return;
+    if (data.type === 'offer' && (this._offers ||= offerOrder()).stale(from, data.since || 0, data.n)) return;
     if (!this.peers.has(from)) this._maybeConnect(from);
     const peer = this.peers.get(from); if (!peer) return;
     const pc = peer.pc; const fsmActor = peer.fsm;
     const addCands = (cands) => cands.forEach(c => pc.addIceCandidate(new RTCIceCandidate(c)).catch(() => {}));
-    const drainBuf = () => { addCands(peer.bufferedCandidates); peer.bufferedCandidates = []; };
+    const early = (this._early ||= heldFor());
+    const fits = (c) => candidateFits(c, pc.remoteDescription?.sdp);
+    const drainBuf = () => { addCands(early.take(from, fits)); };
     const doAnswer = async () => {
       if (fsmActor.getSnapshot().can({ type: 'recv_offer' })) fsmActor.send({ type: 'recv_offer' });
       await pc.setRemoteDescription(new RTCSessionDescription(data.data));
       peer.remoteDescSet = true; drainBuf();
       const a = await pc.createAnswer(); await pc.setLocalDescription(a);
       fsmActor.send({ type: 'sent_answer' });
-      this._publishSignal(from, 'answer', a);
+      this._publishSignal(from, 'answer', a, { re: ufragOf(data.data?.sdp) });
     };
     if (data.type === 'offer') {
       const polite = this.auth.pubkey < from; const collision = pc.signalingState !== 'stable';
@@ -397,17 +411,18 @@ export class DataSession extends EventTarget {
       if (collision && polite) { pc.setLocalDescription({ type: 'rollback' }).then(doAnswer).catch(() => {}); return; }
       doAnswer().catch(() => {});
     } else if (data.type === 'answer' && pc.signalingState === 'have-local-offer') {
+      if (data.re && data.re !== ufragOf(pc.localDescription?.sdp)) return;
       pc.setRemoteDescription(new RTCSessionDescription(data.data)).then(() => { peer.remoteDescSet = true; drainBuf(); }).catch(() => {});
     } else if (data.type === 'ice') {
       const cands = Array.isArray(data.data) ? data.data : [data.data];
-      if (peer.remoteDescSet) addCands(cands); else peer.bufferedCandidates.push(...cands);
+      for (const c of cands) { if (peer.remoteDescSet && fits(c)) addCands([c]); else early.add(from, c); }
     }
   }
 
-  async _publishSignal(toPubkey, type, data) {
+  async _publishSignal(toPubkey, type, data, extra = type === 'offer' ? { n: Date.now() } : {}) {
     if (!this.auth.pubkey || !this.roomId) return;
     const roomId = this.roomId;
-    const body = { type, data, since: this.sessionStart, peerSince: this.presenceSeen.get(toPubkey)?.since || undefined };
+    const body = { type, data, since: this.sessionStart, peerSince: this.presenceSeen.get(toPubkey)?.since || undefined, ...extra };
     const sealed = this.sealers.has(toPubkey);
     const stamp = type === 'ice' ? Date.now() : 'sdp';
     const d = 'wireweave-data-rtc:' + roomId + ':' + this.auth.pubkey + ':' + toPubkey + ':' + (sealed ? await this.seal.slot(toPubkey, type + ':' + stamp) : type + ':' + stamp);
@@ -420,6 +435,7 @@ export class DataSession extends EventTarget {
     const peer = this.peers.get(peerPubkey); if (!peer) return;
     if (peer.iceTimer) clearTimeout(peer.iceTimer);
     if (peer.disconnectTimer) clearTimeout(peer.disconnectTimer);
+    if (peer.giveUpTimer) clearTimeout(peer.giveUpTimer);
     if (peer.offerTimer) clearTimeout(peer.offerTimer);
     try { peer.dc?.close(); } catch {}
     try { peer.dcUnreliable?.close(); } catch {}
@@ -450,8 +466,7 @@ export class DataSession extends EventTarget {
         dcState: peer.dc?.readyState || null,
         dcUnreliableState: peer.dcUnreliable?.readyState || null,
         pendingFragmentSets: peer.reassembler?.pendingCount() ?? 0,
-        candidates: peer.pendingCandidates.length,
-        buffered: peer.bufferedCandidates.length
+        candidates: peer.pendingCandidates.length
       });
     }
     return { fsm: this.actor?.getSnapshot().value, room: this.room, roomId: this.roomId, peers, participants: this.getParticipants(), retrySchedule: Object.keys(this.retrySchedule) };
