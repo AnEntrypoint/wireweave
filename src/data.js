@@ -3,6 +3,7 @@ import { fragment, Reassembler, MTU_DEFAULT } from './frame.js';
 import { presenceMark, outOfOrder } from './presence-order.js';
 import { SEALED_SIGNAL } from './session-seal.js';
 import { restartsIce } from './restart-ice.js';
+import { createLinkOutcomes, allLinkOutcomes } from './link-outcomes.js';
 import { ufragOf, candidateFits, heldFor, offerOrder } from './voice-negotiation.js';
 
 // No relay (TURN) server is bundled: the shared public ones granted nothing when measured (2026-12-04).
@@ -43,6 +44,7 @@ export class DataSession extends EventTarget {
     if (!fsm || !xstate || !relayPool || !auth) throw new Error('DataSession: missing deps');
     this.fsm = fsm; this.xstate = xstate; this.pool = relayPool; this.auth = auth;
     this.namespace = namespace;
+    this.outcomes = createLinkOutcomes({ also: allLinkOutcomes });
     this.dcOptions = dataChannelOptions;
     this.iceServers = iceServers || ICE_SERVERS;
     this.createPeerConnection = createPeerConnection;
@@ -162,6 +164,7 @@ export class DataSession extends EventTarget {
   }
 
   getParticipants() { return Array.from(this.participants.values()); }
+  linkOutcomes() { return this.outcomes.snapshot(); }
   getPeers() { return Array.from(this.peers.keys()); }
 
   async _publishPresence(action) {
@@ -256,6 +259,7 @@ export class DataSession extends EventTarget {
     this.peers.set(peerPubkey, peer);
     const pc = this.createPeerConnection({ iceServers: this.iceServers, bundlePolicy: 'max-bundle', iceCandidatePoolSize: 4, iceTransportPolicy: 'all' });
     peer.pc = pc;
+    peer.tally = this.outcomes.attempt(peerPubkey, pc);
     const isOfferer = this.auth.pubkey > peerPubkey;
     this._wirePeer(peer, peerPubkey, fsmActor, isOfferer);
   }
@@ -264,6 +268,7 @@ export class DataSession extends EventTarget {
     const pc = peer.pc;
     pc.onicecandidate = (ev) => {
       if (!ev.candidate) return;
+      peer.tally?.local(ev.candidate.candidate);
 
       peer.pendingCandidates.push(ev.candidate.toJSON());
       if (!peer.iceTimer) peer.iceTimer = setTimeout(() => { peer.iceTimer = null; if (peer.pendingCandidates.length) this._publishSignal(peerPubkey, 'ice', peer.pendingCandidates.splice(0)); }, CANDIDATE_BATCH_MS);
@@ -275,6 +280,7 @@ export class DataSession extends EventTarget {
       }
     };
     pc.onconnectionstatechange = () => {
+      peer.tally?.state();
       // A connection that was replaced still reports its own end (outside browsers, after close()); the new one is not its to close.
       if (this.peers.get(peerPubkey) !== peer) return;
       if (pc.connectionState === 'connected') {
@@ -439,6 +445,7 @@ export class DataSession extends EventTarget {
     if (peer.offerTimer) clearTimeout(peer.offerTimer);
     try { peer.dc?.close(); } catch {}
     try { peer.dcUnreliable?.close(); } catch {}
+    peer.tally?.closing();
     try { peer.pc?.close(); } catch {}
     this.peers.delete(peerPubkey);
     this._emit('peer-closed', { peerPubkey });
@@ -469,7 +476,7 @@ export class DataSession extends EventTarget {
         candidates: peer.pendingCandidates.length
       });
     }
-    return { fsm: this.actor?.getSnapshot().value, room: this.room, roomId: this.roomId, peers, participants: this.getParticipants(), retrySchedule: Object.keys(this.retrySchedule) };
+    return { fsm: this.actor?.getSnapshot().value, room: this.room, roomId: this.roomId, peers, participants: this.getParticipants(), retrySchedule: Object.keys(this.retrySchedule), outcomes: this.outcomes.snapshot() };
   }
 
   _emit(t, d) { this.dispatchEvent(new CustomEvent(t, { detail: d })); }

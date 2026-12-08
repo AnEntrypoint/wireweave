@@ -8,6 +8,7 @@ import { createStreamTap } from './vad/stream-tap.js';
 import { deriveRoomId } from './voice-room-id.js';
 import { SEALED_VOICE, VOICE_SIGNAL_TTL_S, voiceStay } from './voice-seal.js';
 import { restartsIce } from './restart-ice.js';
+import { createLinkOutcomes, allLinkOutcomes } from './link-outcomes.js';
 import { ufragOf, candidateFits, heldFor, offerOrder } from './voice-negotiation.js';
 import { SPEAKER_ACTIVE_RMS, frameRms, isActive, stepSpeaking, meterLevel } from './voice-activity.js';
 import { DC_CHUNK_MAX, encodeJson, encodeBytes, decodeFrame, beginSegment, addSegmentPart, finishSegment } from './voice-segment-frames.js';
@@ -81,6 +82,7 @@ export class VoiceSession extends EventTarget {
     if (!fsm || !xstate || !relayPool || !auth || !mediaDevices) throw new Error('VoiceSession: missing deps');
     this.fsm = fsm; this.xstate = xstate; this.pool = relayPool; this.auth = auth; this.md = mediaDevices; this.bans = bans; this.channelIdOf = channelIdOf;
     this.serverId = serverId;
+    this.outcomes = createLinkOutcomes({ also: allLinkOutcomes });
     this.onAudioTrack = onAudioTrack; this.onVideoTrack = onVideoTrack;
     this.createPeerConnection = createPeerConnection;
     this.actor = null;
@@ -126,6 +128,8 @@ export class VoiceSession extends EventTarget {
     this._clipSeq = 0;
     this.livePlaybackOpen = true;
   }
+
+  linkOutcomes() { return this.outcomes.snapshot(); }
 
   setForceRelay(on) {
     const was = this.forceRelay;
@@ -1058,6 +1062,7 @@ export class VoiceSession extends EventTarget {
     peer.relayOnly = this.forceRelay;
     const pc =this.createPeerConnection({ iceServers: peer.relayOnly ? relayServers() : ICE_SERVERS, bundlePolicy: 'max-bundle', iceCandidatePoolSize: 4, iceTransportPolicy: peer.relayOnly ? 'relay' : 'all' });
     peer.pc = pc;
+    peer.tally = this.outcomes.attempt(peerPubkey, pc);
 
     this._armConnectTimer(peer, peerPubkey, fsmActor, this.auth.pubkey > peerPubkey ? CONNECT_TIMEOUT : ANSWER_TIMEOUT);
     const isOfferer = this.auth.pubkey > peerPubkey;
@@ -1118,6 +1123,7 @@ export class VoiceSession extends EventTarget {
       const cand = ev.candidate.toJSON();
 
       const cstr = cand.candidate || '';
+      peer.tally?.local(cstr);
       if (peer.relayOnly && !cstr.includes(' typ relay')) return;
       // One signal for what is gathered together: relays count events per key, and a candidate each runs into the limit.
       peer.pendingCandidates.push(cand);
@@ -1125,6 +1131,7 @@ export class VoiceSession extends EventTarget {
     };
     pc.onicegatheringstatechange = () => { this._dbg('gather', { peer: peerPubkey.slice(0, 6), state: pc.iceGatheringState }); if (pc.iceGatheringState === 'complete') { if (peer.iceTimer) { clearTimeout(peer.iceTimer); peer.iceTimer = null; } if (peer.pendingCandidates.length) this._publishSignal(peerPubkey, 'ice', peer.pendingCandidates.splice(0)); } };
     pc.onconnectionstatechange = () => {
+      peer.tally?.state();
       this._dbg('conn', { peer: peerPubkey.slice(0, 6), state: pc.connectionState });
       // A connection that was replaced still reports its own end (outside browsers, after close()); the new one is not its to close.
       if (this.peers.get(peerPubkey) !== peer) return;
@@ -1379,6 +1386,7 @@ export class VoiceSession extends EventTarget {
     if (peer.connectTimer) clearTimeout(peer.connectTimer);
     if (peer._stallInterval) clearInterval(peer._stallInterval);
     try { peer.dc?.close(); } catch {}
+    peer.tally?.closing();
     try { peer.pc?.close(); } catch {}
     this._releaseAudio(peerPubkey, peer, this.relayed.get(peerPubkey));
     try { peer.fsm?.stop?.(); } catch {}
@@ -1731,7 +1739,7 @@ export class VoiceSession extends EventTarget {
   debug() {
     const peers = [];
     for (const [pk, peer] of this.peers) peers.push({ pubkey: pk.slice(0, 12), fsmState: peer.fsm?.getSnapshot().value, iceState: peer.pc?.iceConnectionState, connState: peer.pc?.connectionState, candidates: peer.pendingCandidates.length, buffered: peer.bufferedCandidates.length });
-    return { fsm: this.actor?.getSnapshot().value, peers, participants: this.getParticipants(), sfu: { mode: this.sfu.actor?.getSnapshot().value || 'mesh', hub: this.sfu.hub?.slice(0, 12) || null }, retrySchedule: this.retrySchedule };
+    return { fsm: this.actor?.getSnapshot().value, peers, participants: this.getParticipants(), sfu: { mode: this.sfu.actor?.getSnapshot().value || 'mesh', hub: this.sfu.hub?.slice(0, 12) || null }, retrySchedule: this.retrySchedule, outcomes: this.outcomes.snapshot() };
   }
 
   heal() {
