@@ -252,6 +252,8 @@ export const createCarry = (session) => {
       if (!player) {
         link.in.set(got.source, player = playTrack());
         const stream = new MediaStream([player.track]);
+        const direct = session.peers.get(got.source);
+        if (direct && direct.pc?.connectionState !== 'connected') { direct.remoteStream = null; direct.remoteTrack = null; }
         session._attachRelayed(from, got.source, { track: player.track }, stream);
         const entry = session.relayed.get(got.source);
         entry.carried = true;

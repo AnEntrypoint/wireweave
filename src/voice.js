@@ -1118,16 +1118,10 @@ export class VoiceSession extends EventTarget {
         } else attachVideo(peerPubkey);
         return;
       }
-      this.onAudioTrack?.({ peerPubkey, track: ev.track, stream, peer });
-      this._applyPlaybackMute();
-      peer.remoteStream = stream;
-      peer.remoteTrack = ev.track;
-      this._attachAnalyzer(peerPubkey, stream);
-      this._sfuRelayAll();
-      this._emit('remote-stream', { peerPubkey, stream });
-      this._applyPlayoutHints(ev.receiver);
-      ev.track.onended = () => { if (peer.fsm.getSnapshot().matches('connected')) this._doIceRestart(peer, peerPubkey, fsmActor); };
-      if (!peer._stallInterval) peer._stallInterval = setInterval(() => this._checkStall(peer, peerPubkey, fsmActor), STALL_CHECK);
+      peer.arrived = { ev, stream };
+      // A retry toward someone who is being carried brings a track with nothing on it: it waits for the connection.
+      if (this.carry?.carried(peerPubkey) && pc.connectionState !== 'connected') return;
+      this._directAudio(peer, peerPubkey, fsmActor);
     };
     pc.onicecandidate = (ev) => {
       if (!ev.candidate) return;
@@ -1149,6 +1143,8 @@ export class VoiceSession extends EventTarget {
       if (this.peers.get(peerPubkey) !== peer) return;
       if (pc.connectionState === 'connected') {
         this.carry?.reached(peerPubkey);
+        if (this.carry?.carried(peerPubkey)) this.carry.sync();
+        if (!peer.remoteStream && peer.arrived) this._directAudio(peer, peerPubkey, fsmActor);
         peer.failCount = 0; this._cancelReconnect(peerPubkey);
         if (peer.hubTimer) { clearTimeout(peer.hubTimer); peer.hubTimer = null; }
         if (this.sfu.hub === peerPubkey && this.sfu.hub !== this.auth.pubkey) { this._publishPresence('hub').catch(() => {}); this._sfuApplyTopology(peerPubkey); }
@@ -1172,6 +1168,20 @@ export class VoiceSession extends EventTarget {
       fsmActor.send({ type: 'offer' });
       pc.createOffer().then(o => { o.sdp = this._mungeDtx(o.sdp); return pc.setLocalDescription(o).then(() => { this._dbg('offer', { peer: peerPubkey.slice(0, 6), n: 0 }); this._publishSignal(peerPubkey, 'offer', o); this._armOfferRetry(peer, peerPubkey, o, 1); this._armGatherWatch(peer, peerPubkey); }); }).catch((e) => this._dbg('offer-fail', { peer: peerPubkey.slice(0, 6), err: String(e && e.message).slice(0, 80) }));
     }
+  }
+
+  _directAudio(peer, peerPubkey, fsmActor) {
+    const { ev, stream } = peer.arrived;
+    this.onAudioTrack?.({ peerPubkey, track: ev.track, stream, peer });
+    this._applyPlaybackMute();
+    peer.remoteStream = stream;
+    peer.remoteTrack = ev.track;
+    this._attachAnalyzer(peerPubkey, stream);
+    this._sfuRelayAll();
+    this._emit('remote-stream', { peerPubkey, stream });
+    this._applyPlayoutHints(ev.receiver);
+    ev.track.onended = () => { if (peer.fsm.getSnapshot().matches('connected')) this._doIceRestart(peer, peerPubkey, fsmActor); };
+    if (!peer._stallInterval) peer._stallInterval = setInterval(() => this._checkStall(peer, peerPubkey, fsmActor), STALL_CHECK);
   }
 
   // An offer nobody has answered yet is slow signalling, not a failed route: restarting would void the answer in flight.
