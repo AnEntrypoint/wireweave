@@ -26,6 +26,7 @@ export const voiceStay = (nostrTools) => {
     },
     forget(peer) { peers.delete(peer); },
     seals: (peer) => peers.has(peer),
+    pairSecret: (peer) => (peers.has(peer) ? Uint8Array.from(keyFor(peers.get(peer))) : null),
     // The box, and the end of the signal's address, which says nothing about its kind: the same slot of the same pair
     // replaces itself.
     seal(peer, message, name) {
