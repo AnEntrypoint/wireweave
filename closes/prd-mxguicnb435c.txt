@@ -1,0 +1,1 @@
+prd-mxguicnb435c resolved npm run check exit:0 CHECK_OK 84 ok-lines; .gitignore now covers runs/ and .gm/run-code/ (git status shows neither); .github/workflows/ci.yml committed b9be299; AGENTS.md 20543 bytes 2026-12-10T01:00:14.525Z
