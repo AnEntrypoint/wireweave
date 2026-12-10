@@ -1,0 +1,1 @@
+prd-mxguicn7bd90 resolved scratch-verify-voice-settings.mjs exit:0 failed:0 after clone guard, MediaStream guard, and faithful FakeTrack.clone; SFU ranking checks pass:true 2026-12-10T01:00:13.733Z
