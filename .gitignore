@@ -20,3 +20,5 @@ dist/
 .gm/feedback-*
 .gm/*-fired
 .gm/.gm-continue-count
+.gm/run-code/
+runs/
