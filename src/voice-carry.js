@@ -190,7 +190,7 @@ export const createCarry = (session, { codec = browserCarryCodec(), delayMs = CA
       if (Date.now() - since.get(hub) < delayMs) { pending = hub; return true; }
       return ask(hub);
     },
-    holding(hub) { return links.has(hub) || asked?.hub === hub || pending === hub; },
+    holding(hub) { return !!hub && (links.has(hub) || asked?.hub === hub || pending === hub); },
     keeps(pk) { return carrying.has(pk) || asked?.carrier === pk || [...links.values()].some((l) => l.via === pk); },
     carried(pk) { return links.has(pk); },
     signal(from, type, data) {

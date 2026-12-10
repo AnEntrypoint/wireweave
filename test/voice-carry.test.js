@@ -59,6 +59,7 @@ test('a hub that was never reached is held and asked about only after the wait, 
   assert.equal(createCarry(session, { codec: null }).holds(hub), false);
   const carry = createCarry(session, { codec: { encode() {}, decode() {} } });
   assert.equal(carry.on, true);
+  assert.equal(carry.holding(null), false);
   carry.trying(hub);
   t.mock.timers.tick(10000);
   assert.equal(carry.holds(hub), true);
