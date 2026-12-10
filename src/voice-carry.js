@@ -66,7 +66,10 @@ export const openFrame = async (key, frame) => {
   } catch { return null; }
 };
 
-export const createCarry = (session, { codec = browserCarryCodec(), delayMs = CARRY_AFTER_MS } = {}) => {
+export const createCarry = (session, { codec: given, delayMs = CARRY_AFTER_MS } = {}) => {
+  // Looked up when first needed: a program may put its own media classes in place after the session is made.
+  let injected = given;
+  const codec = () => (injected !== undefined ? injected : browserCarryCodec());
   let on = true;
   const since = new Map();
   let pending = null;
@@ -81,7 +84,7 @@ export const createCarry = (session, { codec = browserCarryCodec(), delayMs = CA
   const me = () => session.auth.pubkey;
 
   // Forwarding needs nothing but a data channel; being an end needs a codec, which presence says.
-  const ends = () => !!codec && !!globalThis.crypto?.subtle;
+  const ends = () => !!codec() && !!globalThis.crypto?.subtle;
   const candidates = (hub) => (session.sfu.seen.get(hub)?.carryEnd ? [...session.sfu.seen].filter(([pk, s]) => pk !== hub && s.carry && !tried.has(hub + pk)).sort((a, b) => b[1].cls - a[1].cls || (a[0] > b[0] ? -1 : 1)).map(([pk]) => pk) : []);
 
   const ask = (hub) => {
@@ -131,7 +134,7 @@ export const createCarry = (session, { codec = browserCarryCodec(), delayMs = CA
     for (const [source, track] of wanted) {
       if (link.out.has(source)) continue;
       let seq = 0;
-      link.out.set(source, codec.encode(track, (data, at) => {
+      link.out.set(source, codec().encode(track, (data, at) => {
         const dc = session.peers.get(link.via)?.carryDc;
         if (dc?.readyState !== 'open' || dc.bufferedAmount > BUFFERED_MAX) return;
         seq += 1;
@@ -176,7 +179,7 @@ export const createCarry = (session, { codec = browserCarryCodec(), delayMs = CA
       if (!on) this.stop();
       return on;
     },
-    useCodec(next) { this.stop(); codec = next; },
+    useCodec(next) { this.stop(); injected = next; },
     trying(pk) { if (!since.has(pk)) since.set(pk, Date.now()); },
     reached(pk) { reached.add(pk); if (pending === pk) pending = null; },
     // Whether the hub is to be kept though no connection to it can be made.
@@ -236,7 +239,7 @@ export const createCarry = (session, { codec = browserCarryCodec(), delayMs = CA
       counts.received += 1;
       let player = link.in.get(got.source);
       if (!player) {
-        link.in.set(got.source, player = codec.decode());
+        link.in.set(got.source, player = codec().decode());
         const stream = player.stream || new MediaStream([player.track]);
         const direct = session.peers.get(got.source);
         if (direct && direct.pc?.connectionState !== 'connected') { direct.remoteStream = null; direct.remoteTrack = null; }

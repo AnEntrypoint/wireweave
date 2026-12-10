@@ -57,6 +57,12 @@ test('a hub that was never reached is held and asked about only after the wait, 
     _maybeConnect() {}, _publishSignal: (to, type) => asked.push([to, type]), _dbg() {}, _sfuOnHubLost() {}
   };
   assert.equal(createCarry(session, { codec: null }).holds(hub), false);
+  const late = createCarry(session);
+  assert.equal(late.ends, false);
+  const saved = {};
+  const names = ['AudioEncoder', 'AudioDecoder', 'MediaStreamTrackProcessor', 'MediaStreamTrackGenerator', 'EncodedAudioChunk'];
+  for (const name of names) { saved[name] = globalThis[name]; globalThis[name] = function stand() {}; }
+  try { assert.equal(late.ends, true); } finally { for (const name of names) globalThis[name] = saved[name]; }
   const carry = createCarry(session, { codec: { encode() {}, decode() {} } });
   assert.equal(carry.on, true);
   assert.equal(carry.holding(null), false);
