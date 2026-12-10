@@ -1,0 +1,1 @@
+prd-mxguicn6825c resolved npm install added 1 package; node_modules/xstate version 5.33.5; npm run check exit:0 with CHECK_OK (all scratch verifies incl xstate importers) 2026-12-10T01:00:13.639Z
