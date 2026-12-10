@@ -11,7 +11,8 @@ const root = fileURLToPath(new URL('..', import.meta.url));
 test('the installed package holds the source, its manifest, the readme and the licence, and nothing else', () => {
   const env = { ...process.env };
   delete env.NPM_CONFIG_PREFIX;
-  const [packed] = JSON.parse(execFileSync('npm', ['pack', '--dry-run', '--json', '--ignore-scripts'], { cwd: root, env, encoding: 'utf8', timeout: 60000 }));
+  const packedJson = JSON.parse(execFileSync('npm', ['pack', '--dry-run', '--json', '--ignore-scripts'], { cwd: root, env, encoding: 'utf8', timeout: 60000 }));
+  const [packed] = Array.isArray(packedJson) ? packedJson : Object.values(packedJson);
   const files = packed.files.map((f) => f.path);
   const stray = files.filter((f) => !['package.json', 'README.md', 'LICENSE'].includes(f) && !(f.startsWith('src/') && f.endsWith('.js')));
   assert.deepEqual(stray, []);
