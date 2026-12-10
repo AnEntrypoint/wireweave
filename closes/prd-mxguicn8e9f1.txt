@@ -1,0 +1,1 @@
+prd-mxguicn8e9f1 resolved src/auth.js comment block removed (edit at sign()); rationale now in AGENTS.md "Own-signed events are not re-verified (src/auth.js)"; grep of src found no comment openers outside URLs 2026-12-10T01:00:13.824Z
