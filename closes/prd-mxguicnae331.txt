@@ -1,0 +1,1 @@
+prd-mxguicnae331 resolved witness-maturity: deleted reaction does not resurrect on replay ok, oversized reaction content rejected ok; _deletedIds capped 1000, byTarget pruned on cap eviction 2026-12-10T01:00:14.173Z
