@@ -16,11 +16,13 @@ export class Settings extends EventTarget {
 
   async setBitrate(serverId, bitrate) {
     if (!this.roles.isOwner(serverId) && !this.roles.isAdmin(serverId)) throw new Error('Insufficient permissions');
-    const clamped = clampBitrate(Number(bitrate));
+    const numeric = Number(bitrate);
+    if (!Number.isFinite(numeric)) throw new Error('Invalid bitrate');
+    const clamped = clampBitrate(numeric);
     const existing = this.store.get(serverId) || {};
     const next = { ...existing, opusBitrate: clamped };
-    this.store.set(serverId, next);
     const signed = await this.auth.sign({ kind: 30078, created_at: replaceableTs(), tags: [['d', dtag('settings', serverId)]], content: JSON.stringify(next) });
+    this.store.set(serverId, next);
     this.pool.publish(signed);
     this.dispatchEvent(new CustomEvent('updated', { detail: { serverId, next } }));
     return clamped;
@@ -37,8 +39,8 @@ export class Settings extends EventTarget {
     const domains = domainsStr.split(',').map(d => d.trim()).filter(Boolean);
     const existing = this.store.get(serverId) || {};
     const next = { ...existing, embedAllowlist: domains };
-    this.store.set(serverId, next);
     const signed = await this.auth.sign({ kind: 30078, created_at: replaceableTs(), tags: [['d', dtag('settings', serverId)]], content: JSON.stringify(next) });
+    this.store.set(serverId, next);
     this.pool.publish(signed);
     this.dispatchEvent(new CustomEvent('updated', { detail: { serverId, next } }));
     return domains;
