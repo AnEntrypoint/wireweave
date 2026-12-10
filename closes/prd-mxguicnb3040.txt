@@ -1,0 +1,1 @@
+prd-mxguicnb3040 resolved witness-maturity: media upload() enforces cap directly ok, fetchBlob rejects non-hex hash ok 2026-12-10T01:00:14.334Z
