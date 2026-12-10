@@ -108,6 +108,8 @@ export class Media {
   }
 
   async upload(file, opts = {}) {
+    if (!file || typeof file.size !== 'number') throw new Error('file required');
+    if (file.size > MAX_UPLOAD_BYTES) throw new Error('file is ' + mb(file.size) + ' MB — the limit is ' + mb(MAX_UPLOAD_BYTES) + ' MB');
     const errors = [];
     for (const srv of this.servers) {
       if (opts.signal && opts.signal.aborted) throw cancelled();
@@ -144,6 +146,7 @@ export class Media {
   }
 
   async fetchBlob(hash) {
+    if (!/^[0-9a-f]{64}$/i.test(hash || '')) throw new Error('fetchBlob: hash must be 64 hex characters');
     const errors = [];
     for (const srv of this.servers) {
       try {
