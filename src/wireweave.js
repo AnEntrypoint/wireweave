@@ -46,6 +46,7 @@ import { CHANNEL_ID, PRIVATE_TYPE, createPrivateSessions } from './private-sessi
 import { mayHold } from './private.js';
 import { hexChannelId } from './channel-hex.js';
 import { createProfile } from './profile.js';
+import { createServerExport } from './server-export.js';
 
 export const createWireweave = ({
   nostrTools,
@@ -304,8 +305,9 @@ export const createWireweave = ({
     return feedbackInboxes.get(serverId);
   };
 
+  const serverExport = createServerExport({ pool, auth, policy, servers, channels, roles, invites, pages });
   const api = {
-    files, dmFile, voiceSettings, voiceVideo, voiceQuality, mentions, privateSessions, pool, auth, fsm, message, profile, bans, roles, policy, invites, audit, appeals, linkOutcomes: () => allLinkOutcomes.snapshot(), automod, ice: { parseTurnList, useTurnServers, turnServersInUse, probeRelay }, settings, pages, media, channels, servers, chat, reactions, mutes, unread, forum, pins, selfRoles, presence, soundboard, membership, events, polls, account, remote, modules,
+    serverExport, files, dmFile, voiceSettings, voiceVideo, voiceQuality, mentions, privateSessions, pool, auth, fsm, message, profile, bans, roles, policy, invites, audit, appeals, linkOutcomes: () => allLinkOutcomes.snapshot(), automod, ice: { parseTurnList, useTurnServers, turnServersInUse, probeRelay }, settings, pages, media, channels, servers, chat, reactions, mutes, unread, forum, pins, selfRoles, presence, soundboard, membership, events, polls, account, remote, modules,
     get voice() { return voice; },
     ensureVoice,
     get dm() { return dm; },

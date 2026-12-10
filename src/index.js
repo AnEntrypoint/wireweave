@@ -41,6 +41,7 @@ export { GREETINGS, greetingFor, joinContent, parseJoin, waveContent, parseWave,
 export { Events, createEvents, readEvents } from './events.js';
 export { Polls, createPolls } from './polls.js';
 export { Settings, createSettings } from './settings.js';
+export { createServerExport, parseTemplate, extraForEveryone, BACKUP_FORMAT, TEMPLATE_FORMAT } from './server-export.js';
 export { Media, createMedia } from './media.js';
 export { DM, createDM, RECEIPT_KIND, RECEIPT_TAG } from './dm.js';
 export { Pages, createPages } from './pages.js';

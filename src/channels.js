@@ -280,6 +280,18 @@ export class Channels extends EventTarget {
     this.pool.publish(signed);
   }
 
+  // The whole list at once, for a server being set up from a template.
+  async replace(channels, categories) {
+    if (!this.isOwner()) throw new Error('owner only');
+    const prev = [this.channels, this.categories];
+    this.channels = channels;
+    this.categories = categories;
+    this._listed = null;
+    this.loaded = true;
+    await this._publishOrRevert(prev);
+    this._emit('updated', { channels: this.channels, categories: this.categories });
+  }
+
   async _publishOrRevert([channels, categories]) {
     try { await this._publish(); }
     catch (e) { this.channels = channels; this.categories = categories; this._emit('updated', { channels, categories }); throw e; }
