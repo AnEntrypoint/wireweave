@@ -1,25 +1,27 @@
 // Voice between two people with no direct path, carried by a third who reaches both. The ends encode and seal each
 // frame with a key made from their keys of this stay; the carrier forwards bytes it can neither open nor make.
-// Behind a switch. The person with no path to the room's hub asks (carry-ask); the carrier, once it reaches both,
-// tells each end (carry-open); frames then travel on a second, lossy data channel of the two connections it holds.
+// On unless switched off. The person who has had no path to the room's hub for CARRY_AFTER_MS asks (carry-ask); the
+// carrier, once it reaches both, tells each end (carry-open); frames then travel on a second, lossy data channel of
+// the two connections it holds. Nothing is encoded or forwarded for a pair that has a direct path.
+import { browserCarryCodec } from './voice-carry-codec.js';
+
 const MAGIC = 0xc4;
 const VERSION = 1;
 const HEAD = 66;
 const IV = 12;
 const SOURCE = 32;
 const META = SOURCE + 4 + 8;
+export const CARRY_AFTER_MS = 15000;
 const ASK_MS = 20000;
 const OPEN_EVERY_MS = 10000;
 const CARRIED_PAIRS = 2;
-const BYTES_PER_S = 200000;
+const BYTES_PER_S = 60000;
 const BUFFERED_MAX = 65536;
 export const CARRY_CHANNEL = 'zellous-carry';
 export const CARRY_CHANNEL_OPTIONS = { negotiated: true, id: 9, ordered: false, maxRetransmits: 0 };
 
 const bytesOf = (hex) => Uint8Array.from(hex.match(/../g), (h) => parseInt(h, 16));
 const hexOf = (bytes) => Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
-
-export const carrySupported = () => ['AudioEncoder', 'AudioDecoder', 'MediaStreamTrackProcessor', 'MediaStreamTrackGenerator', 'EncodedAudioChunk'].every((n) => typeof globalThis[n] === 'function') && !!globalThis.crypto?.subtle;
 
 export const carryKey = async (secret, room) => {
   const subtle = globalThis.crypto.subtle;
@@ -64,40 +66,10 @@ export const openFrame = async (key, frame) => {
   } catch { return null; }
 };
 
-const encodeTrack = (track, onChunk) => {
-  const clone = track.clone();
-  const reader = new MediaStreamTrackProcessor({ track: clone }).readable.getReader();
-  let encoder = null;
-  let stopped = false;
-  (async () => {
-    for (;;) {
-      const { value, done } = await reader.read();
-      if (done || stopped) { value?.close(); return; }
-      if (!encoder) {
-        encoder = new AudioEncoder({ output: (chunk) => { const data = new Uint8Array(chunk.byteLength); chunk.copyTo(data); onChunk(data, chunk.timestamp); }, error: () => {} });
-        encoder.configure({ codec: 'opus', sampleRate: value.sampleRate, numberOfChannels: value.numberOfChannels, bitrate: 24000 });
-      }
-      if (encoder.state === 'configured') encoder.encode(value);
-      value.close();
-    }
-  })().catch(() => {});
-  return { track, stop() { stopped = true; reader.cancel().catch(() => {}); clone.stop(); try { encoder?.close(); } catch {} } };
-};
-
-const playTrack = () => {
-  const track = new MediaStreamTrackGenerator({ kind: 'audio' });
-  const writer = track.writable.getWriter();
-  const decoder = new AudioDecoder({ output: (data) => { writer.write(data).catch(() => data.close()); }, error: () => {} });
-  decoder.configure({ codec: 'opus', sampleRate: 48000, numberOfChannels: 1 });
-  return {
-    track,
-    push(data, at) { if (decoder.state === 'configured') decoder.decode(new EncodedAudioChunk({ type: 'key', timestamp: at, data })); },
-    stop() { try { decoder.close(); } catch {} writer.close().catch(() => {}); track.stop(); },
-  };
-};
-
-export const createCarry = (session) => {
-  let on = false;
+export const createCarry = (session, { codec = browserCarryCodec(), delayMs = CARRY_AFTER_MS } = {}) => {
+  let on = true;
+  const since = new Map();
+  let pending = null;
   const reached = new Set();
   const carrying = new Map();
   const links = new Map();
@@ -108,12 +80,15 @@ export const createCarry = (session) => {
   const open = (pk) => connected(pk) && session.peers.get(pk).carryDc?.readyState === 'open';
   const me = () => session.auth.pubkey;
 
-  const candidates = (hub) => [...session.sfu.seen].filter(([pk, s]) => pk !== hub && s.carry && !tried.has(pk)).sort((a, b) => b[1].cls - a[1].cls || (a[0] > b[0] ? -1 : 1)).map(([pk]) => pk);
+  // Forwarding needs nothing but a data channel; being an end needs a codec, which presence says.
+  const ends = () => !!codec && !!globalThis.crypto?.subtle;
+  const candidates = (hub) => (session.sfu.seen.get(hub)?.carryEnd ? [...session.sfu.seen].filter(([pk, s]) => pk !== hub && s.carry && !tried.has(hub + pk)).sort((a, b) => b[1].cls - a[1].cls || (a[0] > b[0] ? -1 : 1)).map(([pk]) => pk) : []);
 
   const ask = (hub) => {
     const carrier = candidates(hub)[0];
     if (!carrier) return false;
-    tried.add(carrier);
+    tried.add(hub + carrier);
+    pending = null;
     asked = { hub, carrier, at: Date.now() };
     session._dbg('carry-ask', { carrier: carrier.slice(0, 6), hub: hub.slice(0, 6) });
     session._maybeConnect(carrier, true);
@@ -145,7 +120,7 @@ export const createCarry = (session) => {
     const out = new Map();
     const own = session._outTrack();
     if (own) out.set(me(), own);
-    if (session.sfu.hub === me()) for (const [pk, peer] of session.peers) if (pk !== other && pk !== link.via && peer.remoteTrack?.readyState === 'live') out.set(pk, peer.remoteTrack);
+    if (session.sfu.hub === me()) for (const [pk, peer] of session.peers) if (pk !== other && pk !== link.via && peer.remoteTrack && peer.remoteTrack.readyState !== 'ended') out.set(pk, peer.remoteTrack);
     return out;
   };
 
@@ -156,7 +131,7 @@ export const createCarry = (session) => {
     for (const [source, track] of wanted) {
       if (link.out.has(source)) continue;
       let seq = 0;
-      link.out.set(source, encodeTrack(track, (data, at) => {
+      link.out.set(source, codec.encode(track, (data, at) => {
         const dc = session.peers.get(link.via)?.carryDc;
         if (dc?.readyState !== 'open' || dc.bufferedAmount > BUFFERED_MAX) return;
         seq += 1;
@@ -167,6 +142,11 @@ export const createCarry = (session) => {
 
   const sync = () => {
     if (!on) return;
+    if (pending) {
+      const hub = pending;
+      if (session.sfu.hub !== hub || connected(hub)) pending = null;
+      else if (Date.now() - (since.get(hub) || 0) >= delayMs && !ask(hub)) { pending = null; session._sfuOnHubLost(true, 'no-carrier'); }
+    }
     for (const [asker, entry] of carrying) {
       if (session.sfu.hub !== entry.hub || !session.sfu.seen.has(asker)) { carrying.delete(asker); continue; }
       if (!open(asker) || !open(entry.hub) || Date.now() - entry.toldAt < OPEN_EVERY_MS) continue;
@@ -190,32 +170,38 @@ export const createCarry = (session) => {
 
   return {
     get on() { return on; },
+    get ends() { return ends(); },
     set(value) {
-      on = !!value && carrySupported();
+      on = !!value;
       if (!on) this.stop();
       return on;
     },
-    reached(pk) { reached.add(pk); },
+    useCodec(next) { this.stop(); codec = next; },
+    trying(pk) { if (!since.has(pk)) since.set(pk, Date.now()); },
+    reached(pk) { reached.add(pk); if (pending === pk) pending = null; },
     // Whether the hub is to be kept though no connection to it can be made.
     holds(hub) {
       if (!on || !hub || hub === me()) return false;
       if (links.has(hub)) return true;
-      if (reached.has(hub) || !session._stay) return false;
+      if (reached.has(hub) || !session._stay || !ends()) return false;
       if (asked?.hub === hub) return true;
+      if (!candidates(hub).length) return false;
+      this.trying(hub);
+      if (Date.now() - since.get(hub) < delayMs) { pending = hub; return true; }
       return ask(hub);
     },
-    holding(hub) { return links.has(hub) || asked?.hub === hub; },
+    holding(hub) { return links.has(hub) || asked?.hub === hub || pending === hub; },
     keeps(pk) { return carrying.has(pk) || asked?.carrier === pk || [...links.values()].some((l) => l.via === pk); },
     carried(pk) { return links.has(pk); },
     signal(from, type, data) {
       if (!on || !data) return;
       if (type === 'carry-ask') {
         const hub = data.hub;
-        if (hub !== session.sfu.hub || hub === me() || hub === from || !connected(hub) || !session.sfu.seen.has(from)) return;
+        if (hub !== session.sfu.hub || hub === me() || hub === from || !connected(hub) || !session.sfu.seen.get(from)?.carryEnd || !session.sfu.seen.get(hub)?.carryEnd) return;
         if (!carrying.has(from) && carrying.size >= CARRIED_PAIRS) return;
         carrying.set(from, { hub, toldAt: 0, bucket: 0, second: 0 });
         session._maybeConnect(from, true);
-      } else if (type === 'carry-open') {
+      } else if (type === 'carry-open' && ends()) {
         const other = data.peer;
         const wanted = (asked?.carrier === from && asked.hub === other) || (session.sfu.hub === me() && connected(from) && session.sfu.seen.has(other) && !connected(other));
         if (wanted) begin(other, from).catch((e) => session._dbg('carry-fail', { err: String(e?.message).slice(0, 80) }));
@@ -250,8 +236,8 @@ export const createCarry = (session) => {
       counts.received += 1;
       let player = link.in.get(got.source);
       if (!player) {
-        link.in.set(got.source, player = playTrack());
-        const stream = new MediaStream([player.track]);
+        link.in.set(got.source, player = codec.decode());
+        const stream = player.stream || new MediaStream([player.track]);
         const direct = session.peers.get(got.source);
         if (direct && direct.pc?.connectionState !== 'connected') { direct.remoteStream = null; direct.remoteTrack = null; }
         session._attachRelayed(from, got.source, { track: player.track }, stream);
@@ -270,15 +256,17 @@ export const createCarry = (session) => {
       drop(pk, 'left');
       carrying.delete(pk);
       reached.delete(pk);
-      tried.delete(pk);
+      since.delete(pk);
+      for (const key of [...tried]) if (key.includes(pk)) tried.delete(key);
+      if (pending === pk) pending = null;
       if (asked?.carrier === pk || asked?.hub === pk) asked = null;
     },
     sync,
-    status: () => ({ on, asked: asked ? { hub: asked.hub.slice(0, 6), carrier: asked.carrier.slice(0, 6) } : null, links: [...links].map(([pk, l]) => ({ peer: pk.slice(0, 6), via: l.via.slice(0, 6) })), carrying: [...carrying].map(([pk, e]) => ({ peer: pk.slice(0, 6), hub: e.hub.slice(0, 6) })), ...counts }),
+    status: () => ({ on, ends: ends(), pending: pending ? pending.slice(0, 6) : null, asked: asked ? { hub: asked.hub.slice(0, 6), carrier: asked.carrier.slice(0, 6) } : null, links: [...links].map(([pk, l]) => ({ peer: pk.slice(0, 6), via: l.via.slice(0, 6) })), carrying: [...carrying].map(([pk, e]) => ({ peer: pk.slice(0, 6), hub: e.hub.slice(0, 6) })), ...counts }),
     stop() {
       for (const other of [...links.keys()]) drop(other, 'stop');
-      carrying.clear(); reached.clear(); tried.clear();
-      asked = null;
+      carrying.clear(); reached.clear(); tried.clear(); since.clear();
+      asked = null; pending = null;
     },
   };
 };

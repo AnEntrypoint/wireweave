@@ -10,6 +10,7 @@ import { SEALED_VOICE, VOICE_SIGNAL_TTL_S, voiceStay } from './voice-seal.js';
 import { restartsIce } from './restart-ice.js';
 import { createLinkOutcomes, allLinkOutcomes } from './link-outcomes.js';
 import { createCarry, CARRY_CHANNEL, CARRY_CHANNEL_OPTIONS } from './voice-carry.js';
+import { createPaths } from './voice-paths.js';
 import { ufragOf, candidateFits, heldFor, offerOrder } from './voice-negotiation.js';
 import { SPEAKER_ACTIVE_RMS, frameRms, isActive, stepSpeaking, meterLevel } from './voice-activity.js';
 import { DC_CHUNK_MAX, encodeJson, encodeBytes, decodeFrame, beginSegment, addSegmentPart, finishSegment } from './voice-segment-frames.js';
@@ -85,6 +86,7 @@ export class VoiceSession extends EventTarget {
     this.serverId = serverId;
     this.outcomes = createLinkOutcomes({ also: allLinkOutcomes });
     this.carry = createCarry(this);
+    this.paths = createPaths(this);
     this.onAudioTrack = onAudioTrack; this.onVideoTrack = onVideoTrack;
     this.createPeerConnection = createPeerConnection;
     this.actor = null;
@@ -138,6 +140,14 @@ export class VoiceSession extends EventTarget {
     if (this.roomId) this._publishPresence('heartbeat').catch(() => {});
     return now;
   }
+
+  setCarryCodec(codec) {
+    this.carry.useCodec(codec);
+    if (this.roomId) this._publishPresence('heartbeat').catch(() => {});
+  }
+
+  // [{ pubkey, why: 'alone' | 'no-carrier' | 'unsupported' | 'off' }]; the 'paths' event says when it changes.
+  noPath() { return this.paths.list(); }
 
   _outTrack() { return outStream(this)?.getAudioTracks()[0] || null; }
 
@@ -903,7 +913,7 @@ export class VoiceSession extends EventTarget {
     const signed = await this.auth.sign({
       kind: 30078, created_at: replaceableTs(address),
       tags: [['d', address], ['action', action], ['channel', this.channelName], ['server', this.serverId], ['s', this.serverId]],
-      content: JSON.stringify({ action, name: this.displayName, channel: this.channelName, muted: !!this.userMuted, ts: Date.now(), since: this._joinTs, ...(this._stay ? { vk: this._stay.vk } : {}), capScores, uplinkKbps, uplinkClass, hub: this._sfuOwnClaim(), ...(this._isHub() ? { hubQuality: this._hubConfig() } : {}), ...(this.stableRelay ? { stableRelay: true } : {}), ...(this.bridge ? { bridge: true } : {}), ...(this.carry?.on ? { carry: true } : {}), ...(this._localSpeaking ? { speaking: true } : {}) })
+      content: JSON.stringify({ action, name: this.displayName, channel: this.channelName, muted: !!this.userMuted, ts: Date.now(), since: this._joinTs, ...(this._stay ? { vk: this._stay.vk } : {}), capScores, uplinkKbps, uplinkClass, hub: this._sfuOwnClaim(), ...(this._isHub() ? { hubQuality: this._hubConfig() } : {}), ...(this.stableRelay ? { stableRelay: true } : {}), ...(this.bridge ? { bridge: true } : {}), ...(this.carry?.on ? { carry: true, ...(this.carry.ends ? { carryEnd: true } : {}) } : {}), ...(this._localSpeaking ? { speaking: true } : {}) })
     });
     this.pool.publish(signed);
   }
@@ -1002,7 +1012,7 @@ export class VoiceSession extends EventTarget {
     const since = typeof data.since === 'number' ? data.since : 0;
     const reborn = !!prev && data.action !== 'leave' && ((data.action === 'join' && (data.ts || 0) > prev.ts) || (!!since && !!prev.since && since > prev.since));
     if (data.action === 'leave') { this.sfu.seen.delete(event.pubkey); this.sfu.suspect.delete(event.pubkey); }
-    else this.sfu.seen.set(event.pubkey, { at: Date.now() - Math.min(Math.max(0, Date.now() - (data.ts || 0)), PRESENCE_LIVE_MS), claim: data.hub || null, cls: typeof data.uplinkClass === 'number' ? data.uplinkClass : 0, stable: data.stableRelay === true, bridge: data.bridge === true, carry: data.carry === true, quality: data.hubQuality && typeof data.hubQuality.bitrateKbps === 'number' ? { bitrateKbps: data.hubQuality.bitrateKbps, stereo: data.hubQuality.stereo !== false, fec: data.hubQuality.fec !== false, source: data.hubQuality.source === 'admin' ? 'admin' : 'hub' } : null, ts: data.ts || 0, since: since || (prev ? prev.since : 0), joinTs: data.action === 'join' ? (data.ts || 0) : reborn ? since : (prev ? prev.joinTs : 0) });
+    else this.sfu.seen.set(event.pubkey, { at: Date.now() - Math.min(Math.max(0, Date.now() - (data.ts || 0)), PRESENCE_LIVE_MS), claim: data.hub || null, cls: typeof data.uplinkClass === 'number' ? data.uplinkClass : 0, stable: data.stableRelay === true, bridge: data.bridge === true, carry: data.carry === true, carryEnd: data.carryEnd === true, quality: data.hubQuality && typeof data.hubQuality.bitrateKbps === 'number' ? { bitrateKbps: data.hubQuality.bitrateKbps, stereo: data.hubQuality.stereo !== false, fec: data.hubQuality.fec !== false, source: data.hubQuality.source === 'admin' ? 'admin' : 'hub' } : null, ts: data.ts || 0, since: since || (prev ? prev.since : 0), joinTs: data.action === 'join' ? (data.ts || 0) : reborn ? since : (prev ? prev.joinTs : 0) });
     // The key of this stay, learnt before anything is sent because of this presence.
     if (reborn) this._stay?.forget(event.pubkey);
     if (data.action !== 'leave') this._stay?.learn(event.pubkey, data.vk);
@@ -1066,6 +1076,7 @@ export class VoiceSession extends EventTarget {
 
     if (!force && !this._sfuShouldHaveConnectionTo(peerPubkey)) return;
     this._cancelReconnect(peerPubkey);
+    this.carry?.trying(peerPubkey);
     const fsmActor = this.xstate.createActor(this.fsm.peerMachine);
     fsmActor.subscribe((snap) => { const p = this.peers.get(peerPubkey); if (p) p.state = snap.value; });
     fsmActor.start();
@@ -1570,6 +1581,7 @@ export class VoiceSession extends EventTarget {
   }
   _sfuStop() {
     this.carry?.stop();
+    this.paths?.stop();
     this._sfuStopStats();
     if (this.sfu.routeTimer) { clearTimeout(this.sfu.routeTimer); this.sfu.routeTimer = null; }
     this.sfu.routeFor = null;
@@ -1619,6 +1631,7 @@ export class VoiceSession extends EventTarget {
     await Promise.all(tasks);
     this._sfuPruneStale();
     this.carry?.sync();
+    this.paths?.check();
     this._sfuRelayAll();
     this._sfuMaybeElect();
   }
