@@ -4,6 +4,7 @@ import { presenceMark, outOfOrder } from './presence-order.js';
 import { SEALED_SIGNAL } from './session-seal.js';
 import { restartsIce } from './restart-ice.js';
 import { createLinkOutcomes, allLinkOutcomes } from './link-outcomes.js';
+import { predictPorts } from './port-predict.js';
 import { ufragOf, candidateFits, heldFor, offerOrder } from './voice-negotiation.js';
 
 // No relay (TURN) server is bundled: the shared public ones granted nothing when measured (2026-12-04).
@@ -259,6 +260,7 @@ export class DataSession extends EventTarget {
     this.peers.set(peerPubkey, peer);
     const pc = this.createPeerConnection({ iceServers: this.iceServers, bundlePolicy: 'max-bundle', iceCandidatePoolSize: 4, iceTransportPolicy: 'all' });
     peer.pc = pc;
+    predictPorts(pc);
     peer.tally = this.outcomes.attempt(peerPubkey, pc);
     const isOfferer = this.auth.pubkey > peerPubkey;
     this._wirePeer(peer, peerPubkey, fsmActor, isOfferer);

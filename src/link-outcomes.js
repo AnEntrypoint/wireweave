@@ -3,8 +3,10 @@ const SETTLE_MS = 8000;
 const PAIRS_MAX = 1000;
 const KINDS = ['host', 'srflx', 'prflx', 'relay'];
 const kindOf = (text) => KINDS.find((k) => String(text || '').includes(' typ ' + k)) || '';
-const kindsIn = (sdp) => String(sdp || '').split('\n').map((l) => (l.includes('a=candidate:') ? kindOf(l) : '')).filter(Boolean);
-const named = (set) => KINDS.filter((k) => set.has(k)).join('+') || 'nothing';
+const linesIn = (sdp) => String(sdp || '').split('\n').filter((l) => l.includes('a=candidate:'));
+const note = (set, line) => { const kind = kindOf(line); if (kind) set.add(kind); if (isV6(line)) set.add('ipv6'); };
+const isV6 = (text) => /candidate:\S+ \d+ \S+ \d+ [0-9a-f]*:/i.test(String(text || ''));
+const named = (set) => [...KINDS, 'ipv6'].filter((k) => set.has(k)).join('+') || 'nothing';
 // A pair is as indirect as its more indirect end.
 const widest = (a, b) => KINDS[Math.max(KINDS.indexOf(a), KINDS.indexOf(b))] || 'unknown';
 
@@ -53,15 +55,15 @@ export const createLinkOutcomes = ({ also = null, now = () => Date.now() } = {})
       let closed = false;
       tell('start', key);
       const add = pc.addIceCandidate?.bind(pc);
-      if (add) pc.addIceCandidate = (c) => { const k = kindOf(c?.candidate); if (k) remote.add(k); return add(c); };
+      if (add) pc.addIceCandidate = (c) => { note(remote, c?.candidate); return add(c); };
       const describe = () => {
-        for (const k of kindsIn(pc.localDescription?.sdp)) local.add(k);
-        for (const k of kindsIn(pc.remoteDescription?.sdp)) remote.add(k);
+        for (const line of linesIn(pc.localDescription?.sdp)) note(local, line);
+        for (const line of linesIn(pc.remoteDescription?.sdp)) note(remote, line);
         return 'here ' + named(local) + ', there ' + named(remote);
       };
       const failed = () => { shape = describe(); tell('none', key, shape); };
       return {
-        local(candidate) { const k = kindOf(candidate); if (k) local.add(k); },
+        local(candidate) { note(local, candidate); },
         state() {
           if (closed) return;
           if (pc.connectionState === 'connected' && !connected) {

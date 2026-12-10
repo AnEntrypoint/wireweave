@@ -11,6 +11,7 @@ import { restartsIce } from './restart-ice.js';
 import { createLinkOutcomes, allLinkOutcomes } from './link-outcomes.js';
 import { createCarry, CARRY_CHANNEL, CARRY_CHANNEL_OPTIONS } from './voice-carry.js';
 import { createPaths } from './voice-paths.js';
+import { predictPorts } from './port-predict.js';
 import { ufragOf, candidateFits, heldFor, offerOrder } from './voice-negotiation.js';
 import { SPEAKER_ACTIVE_RMS, frameRms, isActive, stepSpeaking, meterLevel } from './voice-activity.js';
 import { DC_CHUNK_MAX, encodeJson, encodeBytes, decodeFrame, beginSegment, addSegmentPart, finishSegment } from './voice-segment-frames.js';
@@ -1087,6 +1088,7 @@ export class VoiceSession extends EventTarget {
     peer.relayOnly = this.forceRelay;
     const pc =this.createPeerConnection({ iceServers: peer.relayOnly ? relayServers() : ICE_SERVERS, bundlePolicy: 'max-bundle', iceCandidatePoolSize: 4, iceTransportPolicy: peer.relayOnly ? 'relay' : 'all' });
     peer.pc = pc;
+    if (!peer.relayOnly) predictPorts(pc, (n) => this._dbg('predict', { peer: peerPubkey.slice(0, 6), n }));
     peer.tally = this.outcomes.attempt(peerPubkey, pc);
 
     this._armConnectTimer(peer, peerPubkey, fsmActor, this.auth.pubkey > peerPubkey ? CONNECT_TIMEOUT : ANSWER_TIMEOUT);
