@@ -1,0 +1,1 @@
+prd-mxguicn90c19 resolved witness-maturity: settings sign failure throws ok, store unchanged (getBitrate still 24000) ok, NaN bitrate rejected ok 2026-12-10T01:00:14.004Z
