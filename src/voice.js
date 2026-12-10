@@ -375,9 +375,10 @@ export class VoiceSession extends EventTarget {
 
       if (this.localStream) {
         const track = this.localStream.getAudioTracks()[0];
-        this._localListenTrack = track ? track.clone() : null;
+        this._localListenTrack = null;
+        if (track && typeof track.clone === 'function') { try { this._localListenTrack = track.clone(); } catch { this._localListenTrack = null; } }
         if (this._localListenTrack) this._localListenTrack.enabled = true;
-        const listenStream = this._localListenTrack ? new MediaStream([this._localListenTrack]) : this.localStream;
+        const listenStream = this._localListenTrack && typeof MediaStream !== 'undefined' ? new MediaStream([this._localListenTrack]) : this.localStream;
         this._attachAnalyzer('local', listenStream);
         this._startClipVad(listenStream);
       }
@@ -688,7 +689,8 @@ export class VoiceSession extends EventTarget {
     if (this._outboundRec) { onRecording(); return; }
     if (!this.localStream || this.userMuted) { onRecording(); return; }
     const mime = this._pickMime(); if (mime === null) { onRecording(); return; }
-    const source = this._localListenTrack ? new MediaStream([this._localListenTrack.clone()]) : this.localStream;
+    let source = this.localStream;
+    if (this._localListenTrack && typeof MediaStream !== 'undefined' && typeof this._localListenTrack.clone === 'function') { try { source = new MediaStream([this._localListenTrack.clone()]); } catch { source = this.localStream; } }
     const segId = (this.auth.pubkey?.slice(0, 8) || 'me') + '-' + Date.now();
     const chunks = [];
     let rec;
