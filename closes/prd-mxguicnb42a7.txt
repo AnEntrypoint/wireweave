@@ -1,0 +1,1 @@
+prd-mxguicnb42a7 resolved witness-maturity: createWireweave exposes profile ok, index exports EphemeralRelay ok; package.json subpaths forum/mutes/reactions/unread added, xstate peer+dev 2026-12-10T01:00:14.430Z
