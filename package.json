@@ -34,6 +34,10 @@
     "./pages": "./src/pages.js",
     "./debug": "./src/debug.js",
     "./dm": "./src/dm.js",
+    "./forum": "./src/forum.js",
+    "./mutes": "./src/mutes.js",
+    "./reactions": "./src/reactions.js",
+    "./unread": "./src/unread.js",
     "./ephemeral-relay": "./src/ephemeral-relay.js",
     "./feedback": "./src/feedback.js",
     "./feedback-form": "./src/feedback-form.js",
@@ -41,7 +45,8 @@
   },
   "scripts": {
     "test": "node --test --test-force-exit",
-    "site:build":"npx --yes flatspace@1.0.23 build"
+    "site:build":"npx --yes flatspace@1.0.23 build",
+    "check":"for f in $(find src -name '*.js' -type f); do node --check \"$f\" || exit 1; done && node -e \"import('./src/index.js')\" && node --test --test-force-exit && echo CHECK_OK"
   },
   "repository": {
     "type": "git",
@@ -62,10 +67,12 @@
   },
   "homepage": "https://anentrypoint.github.io/wireweave/",
   "peerDependencies": {
-    "nostr-tools": "^2.7.0"
+    "nostr-tools": "^2.7.0",
+    "xstate": "^5.0.0"
   },
   "devDependencies": {
-    "nostr-tools": "^2.25.2"
+    "nostr-tools": "^2.25.2",
+    "xstate": "^5.0.0"
   },
   "bin": {
     "wireweave-feedback": "./src/feedback-cli.js"

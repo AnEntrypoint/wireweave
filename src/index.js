@@ -64,3 +64,4 @@ export * as storePairing from './store-pairing.js';
 export * from './vad/index.js';
 export { ThreadScheduler, createThreadScheduler, createVoiceThread, bindVoiceThread, createBlobPlayer, LANE_STATES, parseKeptClipEvent, keptClipsFromEvents, verifyKeptClips, buildKeepTags, THREAD_MODES, VOICE_THREAD_TYPE } from './modules/voice-thread.js';
 export { CATCHUP, PcmRing, PcmBudget, encodeWav } from './voice-thread-audio.js';
+export { EphemeralRelay, createEphemeralRelay } from './ephemeral-relay.js';

@@ -45,6 +45,7 @@ import * as modules from './modules/index.js';
 import { CHANNEL_ID, PRIVATE_TYPE, createPrivateSessions } from './private-session.js';
 import { mayHold } from './private.js';
 import { hexChannelId } from './channel-hex.js';
+import { createProfile } from './profile.js';
 
 export const createWireweave = ({
   nostrTools,
@@ -68,6 +69,7 @@ export const createWireweave = ({
   pool.setAuthSigner((template) => auth.sign(template));
   const message = createMessageBus();
   const policy = createPolicyStore({ relayPool: pool, auth, storage });
+  const profile = createProfile({ relayPool: pool, auth });
   const roles = createRoles({ relayPool: pool, auth, policy });
   const bans = createBans({ relayPool: pool, auth, roles, policy });
   const settings = createSettings({ relayPool: pool, auth, roles });
@@ -303,7 +305,7 @@ export const createWireweave = ({
   };
 
   const api = {
-    files, dmFile, voiceSettings, voiceVideo, voiceQuality, mentions, privateSessions, pool, auth, fsm, message, bans, roles, policy, invites, audit, appeals, linkOutcomes: () => allLinkOutcomes.snapshot(), automod, ice: { parseTurnList, useTurnServers, turnServersInUse, probeRelay }, settings, pages, media, channels, servers, chat, reactions, mutes, unread, forum, pins, selfRoles, presence, soundboard, membership, events, polls, account, remote, modules,
+    files, dmFile, voiceSettings, voiceVideo, voiceQuality, mentions, privateSessions, pool, auth, fsm, message, profile, bans, roles, policy, invites, audit, appeals, linkOutcomes: () => allLinkOutcomes.snapshot(), automod, ice: { parseTurnList, useTurnServers, turnServersInUse, probeRelay }, settings, pages, media, channels, servers, chat, reactions, mutes, unread, forum, pins, selfRoles, presence, soundboard, membership, events, polls, account, remote, modules,
     get voice() { return voice; },
     ensureVoice,
     get dm() { return dm; },
