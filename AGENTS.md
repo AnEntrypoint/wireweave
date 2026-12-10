@@ -242,7 +242,7 @@ consumes it as a git submodule. Do not re-add npm-publish CI, an
 
 ## CI
 
-This checkout currently has no `.github/workflows/ci.yml` or deployment workflow. Do not claim a CI run from local verification. Public relay integration is verified live (no test file is kept); the deterministic production relay primitive is `EphemeralRelay`.
+`.github/workflows/ci.yml` runs `npm ci` + `npm run check` (syntax, package import, and every `scratch-verify-*.mjs`) on pushes and pull requests to `main`. There is no deployment workflow. Public relay integration is verified live (no test file is kept); the deterministic production relay primitive is `EphemeralRelay`.
 
 ## HiddenSpawn malware was committed to history (removed, but scan periodically)
 
@@ -276,6 +276,10 @@ Chat deletions use kind:5 events referencing event IDs rather than channels, req
 Site `.panel.ww-panel` needs greater specificity than the design SDK's panel rule because the SDK inserts styles after the site's inline CSS. Accent surfaces must use `--panel-accent-fg`, including dark mode where the accent background becomes light.
 
 @.gm/next-step.md
+
+## Own-signed events are not re-verified (src/auth.js)
+
+`sign()` runs `_checkSigned(..., false)` for events signed with our own private key and verifies only extension-signed events. Schnorr verification costs about as much as signing, both are synchronous main-thread work, and a profile of a page that signs at startup shows secp256k1 as a blocking slice of its load; verifying what signing just produced proves nothing the signing step did not. An extension signature is not ours, so it is verified.
 
 ## Public page feedback
 

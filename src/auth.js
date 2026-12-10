@@ -109,10 +109,6 @@ export class NostrAuth extends EventTarget {
   signerChoice() { return this.storage?.getItem(SIGNER_KEY) || null; }
 
   async sign(eventTemplate) {
-    // An event signed with our own key is not verified again. Schnorr verification costs about as much
-    // as signing, both are synchronous main-thread work, and a profile of a page that signs at startup
-    // shows secp256k1 as a blocking slice of its load. Verifying what we just produced proves nothing
-    // the signing step did not. An event an extension signed is verified: that signature is not ours.
     if (this.privkey) return this._checkSigned(this.NT.finalizeEvent(eventTemplate, this.privkey), false);
     const ext = this.getExtension();
     if (ext) return this._checkSigned(await ext.signEvent(eventTemplate), true);

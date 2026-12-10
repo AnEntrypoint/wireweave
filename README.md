@@ -27,7 +27,7 @@ ww.auth.loadFromStorage() || ww.auth.generateKey();
 ww.servers.init();
 ```
 
-`ww` exposes: `pool`, `auth`, `fsm`, `message`, `bans`, `roles`, `settings`, `pages`, `media`, `channels`, `servers`, `chat`, `voice` (lazy via `ensureVoice()`), `dm` (lazy via `ensureDM()`), `setCurrentChannel()`, `currentChannelId`, `currentServerId`.
+`ww` exposes: `pool`, `auth`, `fsm`, `message`, `profile`, `bans`, `roles`, `settings`, `pages`, `media`, `channels`, `servers`, `chat`, `reactions`, `mutes`, `unread`, `forum`, `voice` (lazy via `ensureVoice()`), `dm` (lazy via `ensureDM()`), `data` (lazy via `ensureData()`), `feedback` (lazy via `ensureFeedback({serverId})`), `setCurrentChannel()`, `currentChannelId`, `currentServerId`.
 
 every submodule is an `EventTarget`. subscribe with `addEventListener('event', ...)`.
 
@@ -51,8 +51,9 @@ await dm.send(peerPubkey, 'hello');
 
 ```js
 import {
-  RelayPool, NostrAuth, VoiceSession, DataSession, Chat, Channels, Servers,
-  Bans, Roles, Settings, Media, Pages, MessageBus, createFSM
+  RelayPool, NostrAuth, Profile, VoiceSession, DataSession, Chat, Channels, Servers,
+  Bans, Roles, Settings, Media, Pages, MessageBus, Reactions, Mutes, Unread, Forum,
+  Feedback, EphemeralRelay, createFSM
 } from 'wireweave';
 ```
 
