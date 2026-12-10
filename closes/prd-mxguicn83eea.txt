@@ -1,0 +1,1 @@
+prd-mxguicn83eea resolved witness-maturity: pages strips onerror/onclick/javascript:/script tag all ok:true; pages keeps safe markup ok:true; DOM sanitize path deleted, string-only 2026-12-10T01:00:13.910Z
