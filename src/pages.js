@@ -39,29 +39,7 @@ const sanitizeNoDom = (html) => {
   return out;
 };
 
-const sanitize = (html) => {
-  if (typeof document === 'undefined') return sanitizeNoDom(html || '');
-  const el = document.createElement('div');
-  el.innerHTML = html || '';
-  const walk = (node) => {
-    [...node.childNodes].forEach(child => {
-      if (child.nodeType === 1) {
-        const tag = child.tagName.toLowerCase();
-        if (!ALLOWED_TAGS.has(tag)) { child.replaceWith(...child.childNodes); return; }
-        const allowed = ALLOWED_ATTRS[tag] || new Set();
-        [...child.attributes].forEach(a => {
-          const name = a.name.toLowerCase();
-          if (/^on/.test(name) || (!allowed.has(name) && !ALLOWED_ATTRS['*'].has(name))) child.removeAttribute(a.name);
-          else if ((name === 'href' || name === 'src') && !SAFE_URL.test(a.value.trim())) child.removeAttribute(a.name);
-        });
-        walk(child);
-      } else if (child.nodeType !== 3) child.remove();
-    });
-  };
-  walk(el);
-  return el.innerHTML;
-};
-
+const sanitize = (html) => sanitizeNoDom(html || '');
 import { dtag, replaceableTs } from './dtag.js';
 
 export class Pages extends EventTarget {
