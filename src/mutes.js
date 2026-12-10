@@ -11,6 +11,10 @@ export class Mutes extends EventTarget {
     this.muted = new Set();
     this._loaded = false;
     this._sub = null;
+    if (typeof this.auth.addEventListener === 'function') {
+      this.auth.addEventListener('logout', () => { this._loaded = false; this.muted = new Set(); if (this._sub) { this.pool.unsubscribe(this._sub); this._sub = null; } this._emit(); });
+      this.auth.addEventListener('login', () => { if (!this._loaded) this.load(); });
+    }
   }
 
   isMuted(pubkey) { return this.muted.has(pubkey); }
@@ -29,7 +33,7 @@ export class Mutes extends EventTarget {
     if (!this.auth.isLoggedIn()) throw new Error('Not logged in');
     if (this.muted.has(pubkey)) return;
     this.muted.add(pubkey);
-    await this._publish();
+    try { await this._publish(); } catch (e) { this.muted.delete(pubkey); throw e; }
     this._emit();
   }
 
@@ -37,7 +41,7 @@ export class Mutes extends EventTarget {
     if (!this.auth.isLoggedIn()) throw new Error('Not logged in');
     if (!this.muted.has(pubkey)) return;
     this.muted.delete(pubkey);
-    await this._publish();
+    try { await this._publish(); } catch (e) { this.muted.add(pubkey); throw e; }
     this._emit();
   }
 
