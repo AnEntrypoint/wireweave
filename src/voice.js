@@ -72,6 +72,7 @@ const OPUS_BITRATE_LADDER = {
 const DEFAULT_AUDIO_QUALITY = 'high';
 
 const defaultCreatePeerConnection = (config) => new RTCPeerConnection(config);
+import { NO_WEBRTC, webrtcMissing } from './webrtc-available.js';
 
 export class VoiceSession extends EventTarget {
   constructor({
@@ -356,6 +357,7 @@ export class VoiceSession extends EventTarget {
   async connect(channelName, { displayName = 'Guest' } = {}) {
     if (!this._may(this.auth.pubkey, 'voice-join', channelName)) { this._emit('removed', { reason: 'permission' }); return; }
     if (this.forceRelay && !relayServers().length) { this._emit('removed', { reason: 'relay-server', message: RELAY_ONLY_NEEDS_SERVER }); return; }
+    if (this.createPeerConnection === defaultCreatePeerConnection && webrtcMissing()) { this._emit('removed', { reason: 'no-webrtc', message: NO_WEBRTC }); return; }
     if (!this.actor) this._initActor();
     if (!this.actor.getSnapshot().can({ type: 'connect' })) await this.disconnect();
     const epoch = ++this._epoch;

@@ -7,6 +7,7 @@ export * as soundboardSchema from './soundboard-schema.js';
 export * as voiceGuestsSchema from './voice-guests-schema.js';
 export * as dmFile from './dm-file.js';
 export * as voiceSettings from './voice-settings.js';
+export { NO_WEBRTC, webrtcMissing } from './webrtc-available.js';
 export * as voiceVideo from './voice-video.js';
 export * as voiceQuality from './voice-quality.js';
 export * as mentions from './mentions.js';
