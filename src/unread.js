@@ -75,7 +75,7 @@ export class Unread extends EventTarget {
         if (!data || !Array.isArray(data.channels) || !Array.isArray(data.categories)) return;
         const listed = normalizeChannelData(data).channels;
         this.dispatchEvent(new CustomEvent('listed', { detail: { serverId, channels: listed } }));
-        this._otherChannels.set(serverId, listed.filter((c) => c && c.id && c.type !== 'voice' && (!c.restricted || ownerOf(serverId) === this.auth?.pubkey)).map((c) => c.id));
+        this._otherChannels.set(serverId, listed.filter((c) => c && c.id && (!c.restricted || ownerOf(serverId) === this.auth?.pubkey)).map((c) => c.id));
         this._scheduleOthers(ids, key);
       },
       this.pool.eoseFromAll(() => this._scheduleOthers(ids, key), 4000));
@@ -240,7 +240,7 @@ export class Unread extends EventTarget {
 
   async start(serverId, channels = []) {
     if (!serverId) return this.stop();
-    const text = (channels || []).filter((c) => c && c.id && c.type !== 'voice');
+    const text = (channels || []).filter((c) => c && c.id);
     if (!text.length) return this.stop();
     const startKey = serverId + '|' + text.map((c) => c.id).sort().join(',');
     if (this.serverId === serverId && this._startKey === startKey) return;

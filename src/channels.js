@@ -159,7 +159,7 @@ export class Channels extends EventTarget {
   canCreateThread(parentId) {
     const me = this.auth.pubkey;
     const parent = this.channels.find((c) => c.id === parentId);
-    if (!me || !this.serverId || !parent || parent.parentChannelId || parent.type === PRIVATE_TYPE) return false;
+    if (!me || !this.serverId || !parent || parent.parentChannelId || parent.type === PRIVATE_TYPE || parent.type === 'voice') return false;
     if (this.bans && (this.bans.isBanned(this.serverId, me) || this.bans.isTimedOut(this.serverId, me) || this.bans.isMuted(this.serverId, parentId, me) || !this.bans.can(this.serverId, me, 'thread', parentId))) return false;
     return this._isStaff(me) || MEMBER_THREAD_PARENTS.has(parent.type);
   }
