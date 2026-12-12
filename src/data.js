@@ -250,6 +250,10 @@ export class DataSession extends EventTarget {
     return left;
   }
 
+  _signalFailed(peerPubkey, stage) {
+    return (error) => this._emit('peer-error', { peerPubkey, stage, message: String(error && error.message ? error.message : error) });
+  }
+
   _maybeConnect(peerPubkey) {
     if (!peerPubkey || peerPubkey === this.auth.pubkey || this.peers.has(peerPubkey)) return;
     this._cancelReconnect(peerPubkey);
@@ -316,7 +320,7 @@ export class DataSession extends EventTarget {
     }
     if (isOfferer) {
       fsmActor.send({ type: 'offer' });
-      const sendOffer = () => pc.createOffer().then(o => pc.setLocalDescription(o).then(() => this._publishSignal(peerPubkey, 'offer', o))).catch(() => {});
+      const sendOffer = () => pc.createOffer().then(o => pc.setLocalDescription(o).then(() => this._publishSignal(peerPubkey, 'offer', o))).catch(this._signalFailed(peerPubkey, 'offer'));
       sendOffer();
       let offerRetries = 0;
       const retryOffer = () => {
@@ -401,7 +405,7 @@ export class DataSession extends EventTarget {
     if (!this.peers.has(from)) this._maybeConnect(from);
     const peer = this.peers.get(from); if (!peer) return;
     const pc = peer.pc; const fsmActor = peer.fsm;
-    const addCands = (cands) => cands.forEach(c => pc.addIceCandidate(new RTCIceCandidate(c)).catch(() => {}));
+    const addCands = (cands) => cands.forEach(c => pc.addIceCandidate(new RTCIceCandidate(c)).catch(this._signalFailed(from, 'candidate')));
     const early = (this._early ||= heldFor());
     const fits = (c) => candidateFits(c, pc.remoteDescription?.sdp);
     const drainBuf = () => { addCands(early.take(from, fits)); };
@@ -416,11 +420,11 @@ export class DataSession extends EventTarget {
     if (data.type === 'offer') {
       const polite = this.auth.pubkey < from; const collision = pc.signalingState !== 'stable';
       if (collision && !polite) return;
-      if (collision && polite) { pc.setLocalDescription({ type: 'rollback' }).then(doAnswer).catch(() => {}); return; }
-      doAnswer().catch(() => {});
+      if (collision && polite) { pc.setLocalDescription({ type: 'rollback' }).then(doAnswer).catch(this._signalFailed(from, 'rollback')); return; }
+      doAnswer().catch(this._signalFailed(from, 'answer'));
     } else if (data.type === 'answer' && pc.signalingState === 'have-local-offer') {
       if (data.re && data.re !== ufragOf(pc.localDescription?.sdp)) return;
-      pc.setRemoteDescription(new RTCSessionDescription(data.data)).then(() => { peer.remoteDescSet = true; drainBuf(); }).catch(() => {});
+      pc.setRemoteDescription(new RTCSessionDescription(data.data)).then(() => { peer.remoteDescSet = true; drainBuf(); }).catch(this._signalFailed(from, 'remote-answer'));
     } else if (data.type === 'ice') {
       const cands = Array.isArray(data.data) ? data.data : [data.data];
       for (const c of cands) { if (peer.remoteDescSet && fits(c)) addCands([c]); else early.add(from, c); }
