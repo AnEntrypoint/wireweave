@@ -253,6 +253,9 @@ export const createWireweave = ({
       selectFirstChannel();
     }
   });
+  account.joinedSource = () => servers.joinedIds();
+  account.addEventListener('joined', (e) => servers.adoptJoined(e.detail.ids));
+  servers.addEventListener('membership', (e) => { if (e.detail.joined) account.noteJoined(e.detail.serverId); else account.forgetJoined(e.detail.serverId); });
 
   const selectFirstChannel = () => {
     if (!awaitingFirstOf || awaitingFirstOf !== servers.currentServerId || channels.serverId !== awaitingFirstOf) return;

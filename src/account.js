@@ -29,7 +29,8 @@ export const DEFAULT_PRIVATE = () => ({
   customStatus: { text: '', emoji: '', expiresAt: 0 },
   perServer: {},
   nip05: { id: '', ok: false, at: 0, reason: '' },
-  prefs: {}
+  prefs: {},
+  joined: []
 });
 
 
@@ -60,6 +61,8 @@ export class Account extends EventTarget {
     this.pub = {}; this.pubAt = 0;
     this.priv = DEFAULT_PRIVATE(); this.privAt = 0;
     this.relayListAt = 0;
+    this.joinedSource = null;
+    this.leftJoined = new Set();
     this.nicks = new Map();
     this.nickSubs = new Map();
     this._loadedFor = '';
@@ -129,6 +132,7 @@ export class Account extends EventTarget {
       if (!data || typeof data !== 'object') return;
       this.privAt = event.created_at;
       this.priv = this._mergePrivate(DEFAULT_PRIVATE(), data);
+      if (Array.isArray(data.joined)) this._emit('joined', { ids: this.priv.joined.filter((sid) => !this.leftJoined.has(sid)) });
       if (this.prefsIO && data.prefs) this.prefsIO.write(data.prefs);
       this._applyPresence().catch(() => {});
       this._emit('updated');
@@ -190,6 +194,7 @@ export class Account extends EventTarget {
       for (const [k, v] of Object.entries(patch.prefs)) if (/^[a-z0-9_.:-]{1,80}$/i.test(k) && typeof v === 'string' && v.length <= 4000) prefs[k] = v;
       out.prefs = prefs;
     }
+    if (Array.isArray(patch.joined)) out.joined = patch.joined.filter((sid) => typeof sid === 'string' && /^[0-9a-f]{64}:.+$/.test(sid)).slice(0, 500);
     if (patch.updatedAt) out.updatedAt = Math.floor(Number(patch.updatedAt)) || 0;
     return out;
   }
@@ -284,14 +289,28 @@ export class Account extends EventTarget {
   async pushSync() {
     if (!this.auth.isLoggedIn()) fail('Sign in first');
     if (this.prefsIO) this.priv.prefs = this._mergePrivate(DEFAULT_PRIVATE(), { prefs: this.prefsIO.read() }).prefs;
+    if (this.joinedSource) this.priv.joined = this._joinedUnion(this.priv.joined, this.joinedSource());
     const ts = replaceableTs();
     this.priv.updatedAt = ts;
     const content = await this._encrypt(JSON.stringify(this.priv));
     const signed = await this.auth.sign({ kind: 30078, created_at: ts, tags: [['d', SYNC_D()]], content });
     this.privAt = signed.created_at;
     const ok = await this.pool.publishAndWait(signed);
+    if (ok) this.leftJoined.clear();
     this._emit('updated');
     return { ok, at: signed.created_at };
+  }
+
+  _joinedUnion(remote, local) {
+    return [...new Set([...(remote || []), ...(local || [])])].filter((sid) => !this.leftJoined.has(sid)).slice(0, 500);
+  }
+
+  noteJoined(serverId) { this.leftJoined.delete(serverId); this._schedulePush(); }
+
+  forgetJoined(serverId) {
+    this.leftJoined.add(serverId);
+    if (this.priv.joined) this.priv.joined = this.priv.joined.filter((sid) => sid !== serverId);
+    this._schedulePush();
   }
 
   async pullSync({ timeoutMs = 6000 } = {}) {

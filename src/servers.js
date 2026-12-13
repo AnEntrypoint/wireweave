@@ -43,6 +43,19 @@ export class Servers extends EventTarget {
   }
 
   isDeleted(serverId) { return this.deleted.has(serverId); }
+
+  joinedIds() {
+    try { return JSON.parse(this.storage.getItem('zn_joined_servers') || '[]').filter((sid) => typeof sid === 'string' && !this.deleted.has(sid)); } catch { return []; }
+  }
+
+  adoptJoined(ids) {
+    const local = this.joinedIds();
+    const incoming = (Array.isArray(ids) ? ids : []).filter((sid) => typeof sid === 'string' && /^[0-9a-f]{64}:.+$/.test(sid) && !this.deleted.has(sid));
+    const merged = [...new Set([...local, ...incoming])];
+    if (merged.length === local.length) return;
+    safeSetItem(this.storage, this, 'zn_joined_servers', JSON.stringify(merged));
+    this.load();
+  }
   deletedIds() { return [...this.deleted.keys()]; }
 
   load() {
@@ -209,6 +222,7 @@ export class Servers extends EventTarget {
       const joined = JSON.parse(this.storage.getItem('zn_joined_servers') || '[]');
       if (!joined.includes(serverId)) { joined.push(serverId); safeSetItem(this.storage, this, 'zn_joined_servers', JSON.stringify(joined)); }
     } catch {}
+    this._emit('membership', { serverId, joined: true });
     if (!this.servers.find(s => s.id === serverId)) { safeSetItem(this.storage, this, JOINED_AT + serverId, String(Math.floor(Date.now() / 1000))); this.servers = [...this.servers, { id: serverId, name: name || serverId.slice(0, 8), iconColor }]; this._persist(); this._emit('updated', { servers: this.servers }); }
     const [author, dTag] = serverId.split(':');
     if (serverId.split(':').length === 2 && author !== this.auth.pubkey && author !== ZERO_OWNER) this._resolveJoined(author, [dTag]);
@@ -223,6 +237,7 @@ export class Servers extends EventTarget {
       safeSetItem(this.storage, this, 'zn_joined_servers', JSON.stringify(joined.filter(id => id !== serverId)));
     } catch {}
     this._emit('updated', { servers: this.servers });
+    this._emit('membership', { serverId, joined: false });
     if (this.currentServerId === serverId) await this.switchTo(null);
   }
 
