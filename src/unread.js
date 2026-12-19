@@ -92,7 +92,7 @@ export class Unread extends EventTarget {
     for (const serverId of ids) {
       for (const channelId of this._otherChannels.get(serverId) || UNLISTED_CHANNELS) {
         hexes.set(await hexChannelId(channelId, serverId), { serverId, channelId });
-        const read = this.lastRead[serverId + '|' + channelId] || nowSec() - HISTORY_SEC;
+        const read = this._floor(serverId, channelId);
         if (read < since) since = read;
       }
     }
@@ -123,9 +123,9 @@ export class Unread extends EventTarget {
   clearSealed() { this._sealed.clear(); }
 
   _applySealed({ serverId, channelId, events }) {
-    const floor = this.lastRead[serverId + '|' + channelId] ? 0 : nowSec() - HISTORY_SEC;
+    const floor = this._floor(serverId, channelId);
     for (const event of events) {
-      if (event.created_at < floor) continue;
+      if (event.created_at <= floor) continue;
       if (serverId === this.serverId) this._count(channelId, event);
       else if (this._others.includes(serverId)) this._countOther({ serverId, channelId }, event);
     }
@@ -134,7 +134,7 @@ export class Unread extends EventTarget {
   _countOther(at, event) {
     const tags = event.tags || [];
     if (event.pubkey === this.auth.pubkey || tags.some((t) => t[0] === 'edit') || this._otherSeen.has(event.id)) return;
-    if ((event.created_at || 0) <= (this.lastRead[at.serverId + '|' + at.channelId] || 0)) return;
+    if ((event.created_at || 0) <= this._floor(at.serverId, at.channelId)) return;
     this._otherSeen.add(event.id);
     const key = at.serverId + '|' + at.channelId;
     const entry = this._otherCounts.get(key) || { ...at, unread: 0, pings: 0 };
@@ -162,6 +162,20 @@ export class Unread extends EventTarget {
 
   _lk(channelId) { return this.serverId + '|' + channelId; }
 
+  // A channel never read here counts from when this device first saw its server, at most HISTORY_SEC back: a new
+  // browser or an import does not pull a week of every channel to show badges that clamp at 99.
+  _floor(serverId, channelId) {
+    const read = this.lastRead[serverId + '|' + channelId];
+    if (read) return read;
+    const seenKey = '#seen|' + serverId;
+    let seen = this.lastRead[seenKey];
+    if (seen === undefined) {
+      seen = this.lastRead[seenKey] = nowSec();
+      this._save();
+    }
+    return Math.max(seen, nowSec() - HISTORY_SEC);
+  }
+
   _key() { return 'wireweave.unread.' + (this.auth.pubkey || 'anon'); }
 
   _load() {
@@ -171,6 +185,10 @@ export class Unread extends EventTarget {
       const parsed = raw ? JSON.parse(raw) : null;
       if (parsed && typeof parsed === 'object') this.lastRead = parsed;
     } catch { this.lastRead = {}; }
+    if (!this.lastRead['#v']) {
+      for (const k of Object.keys(this.lastRead)) if (!k.startsWith('#')) this.lastRead['#seen|' + k.slice(0, k.lastIndexOf('|'))] = 0;
+      this.lastRead['#v'] = 1;
+    }
   }
 
   _save() {
@@ -260,7 +278,7 @@ export class Unread extends EventTarget {
     const now = nowSec();
     let since = now;
     for (const c of text) {
-      const lr = this.lastRead[this._lk(c.id)] || now - HISTORY_SEC;
+      const lr = this._floor(serverId, c.id);
       if (lr < since) since = lr;
     }
     this._rewatch();
@@ -295,7 +313,7 @@ export class Unread extends EventTarget {
       }
       return;
     }
-    if ((event.created_at || 0) <= (this.lastRead[this._lk(channelId)] || 0)) return;
+    if ((event.created_at || 0) <= this._floor(this.serverId, channelId)) return;
     if (event.pubkey === this.auth.pubkey || tags.some((t) => t[0] === 'edit')) return;
     if (this._counted.has(event.id)) return;
     if (this.gate?.(this.serverId, channelId, event)) return;
