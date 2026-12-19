@@ -305,12 +305,31 @@ export class Account extends EventTarget {
     return [...new Set([...(remote || []), ...(local || [])])].filter((sid) => !this.leftJoined.has(sid)).slice(0, 500);
   }
 
-  noteJoined(serverId) { this.leftJoined.delete(serverId); this._schedulePush(); }
+  noteJoined(serverId) { this.leftJoined.delete(serverId); this._scheduleMembershipPush(); }
 
   forgetJoined(serverId) {
     this.leftJoined.add(serverId);
-    if (this.priv.joined) this.priv.joined = this.priv.joined.filter((sid) => sid !== serverId);
-    this._schedulePush();
+    this._scheduleMembershipPush();
+  }
+
+  // A join or leave can come right after boot, before a slow relay has handed back the synced settings: reading the
+  // newest record first keeps the push from replacing them with defaults, and nothing is sent when the list is unchanged.
+  _scheduleMembershipPush() {
+    if (this._memberTimer) clearTimeout(this._memberTimer);
+    this._memberTimer = setTimeout(() => { this._memberTimer = null; this._pushMembership().catch(() => {}); }, 1200);
+  }
+
+  async _pushMembership() {
+    if (!this.auth.isLoggedIn()) return;
+    const pk = this.auth.pubkey;
+    const found = await this._collect([{ kinds: [30078], authors: [pk], '#d': [SYNC_D()], limit: 5 }], 8000);
+    if (pk !== this.auth.pubkey) return;
+    const best = found.sort((a, b) => b.created_at - a.created_at)[0];
+    if (best) await this._ingest(best);
+    const synced = this.priv.joined || [];
+    const merged = this._joinedUnion(synced, this.joinedSource ? this.joinedSource() : []);
+    if (merged.length === synced.length && merged.every((sid) => synced.includes(sid))) return;
+    await this.pushSync();
   }
 
   async pullSync({ timeoutMs = 6000 } = {}) {
