@@ -1,4 +1,3 @@
-import { replaceableTs } from './dtag.js';
 import { hexChannelId } from './channel-hex.js';
 
 const EVENT_KIND = 31923;
@@ -152,7 +151,7 @@ export class Events extends EventTarget {
     if (!event || !event.id || !event.addr) throw new Error('Events: event id and address required');
     const signed = await this.auth.sign({
       kind: RSVP_KIND,
-      created_at: replaceableTs(),
+      created_at: Math.floor(Date.now() / 1000),
       tags: [['d', randomId()], ['a', event.addr], ['e', event.id], ['status', accepted ? 'accepted' : 'declined']],
       content: ''
     });
