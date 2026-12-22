@@ -1,4 +1,6 @@
-export const createFSM = (xstate) => {
+import * as machine from './machine.js';
+
+export const createFSM = (xstate = machine) => {
   if (!xstate?.createMachine) throw new Error('xstate required');
   return {
     voiceMachine: xstate.createMachine({

@@ -34,8 +34,7 @@ install:
     - { kind: "cmt", text: "# one-liner setup (browser)" }
     - { kind: "cmd", text: "import { createWireweave } from 'wireweave';" }
     - { kind: "cmd", text: "import * as NostrTools from 'nostr-tools';" }
-    - { kind: "cmd", text: "import * as XState from 'xstate';" }
-    - { kind: "cmd", text: "const ww = createWireweave({ nostrTools: NostrTools, xstate: XState });" }
+    - { kind: "cmd", text: "const ww = createWireweave({ nostrTools: NostrTools });" }
     - { kind: "cmd", text: "ww.pool.connect();" }
     - { kind: "cmd", text: "ww.auth.loadFromStorage() || ww.auth.generateKey();" }
     - { kind: "cmd", text: "ww.servers.init();" }
@@ -65,12 +64,12 @@ api:
     - { kind: "cmt", text: "" }
     - { kind: "cmt", text: "# DataSession (binary p2p) — ordered RTCDataChannel only" }
     - { kind: "cmd", text: "import { createDataSession, createFSM, NostrAuth, RelayPool } from 'wireweave';" }
-    - { kind: "cmd", text: "const fsm = createFSM(xstate);" }
+    - { kind: "cmd", text: "const fsm = createFSM();" }
     - { kind: "cmd", text: "const auth = new NostrAuth({ nostrTools });" }
     - { kind: "cmd", text: "auth.loadFromStorage() || auth.generateKey();" }
     - { kind: "cmd", text: "const pool = new RelayPool({ verifyEvent: nostrTools.verifyEvent });" }
     - { kind: "cmd", text: "pool.connect();" }
-    - { kind: "cmd", text: "const session = createDataSession({ fsm, xstate, relayPool: pool, auth, namespace: 'mygame' });" }
+    - { kind: "cmd", text: "const session = createDataSession({ fsm, relayPool: pool, auth, namespace: 'mygame' });" }
     - { kind: "cmd", text: "session.addEventListener('peer-open', e => console.log('peer up', e.detail.peerPubkey));" }
     - { kind: "cmd", text: "session.addEventListener('data',      e => handleFrame(e.detail.peerPubkey, e.detail.data));" }
     - { kind: "cmd", text: "session.addEventListener('peer-close', e => console.log('peer down', e.detail.peerPubkey));" }
@@ -102,7 +101,7 @@ modules:
     - { name: "media", sub: "nip-98 auth upload to any blossom server. cdn mirror list.", meta: "blossom", href: "https://github.com/AnEntrypoint/wireweave/blob/main/src/media.js" }
     - { name: "auth", sub: "extension first, local nsec fallback, stored in provided storage.", meta: "nip-07 / nsec", href: "https://github.com/AnEntrypoint/wireweave/blob/main/src/auth.js" }
     - { name: "relay-pool", sub: "multi-relay fallback, reconnect, verifyEvent hook, pluggable WebSocket.", meta: "transport", href: "https://github.com/AnEntrypoint/wireweave/blob/main/src/relay-pool.js" }
-    - { name: "fsm", sub: "voice, peer, relay, sfu, camera — every state machine exported.", meta: "xstate v5", href: "https://github.com/AnEntrypoint/wireweave/blob/main/src/fsm.js" }
+    - { name: "fsm", sub: "voice, peer, relay, sfu, camera — every state machine exported.", meta: "no dependencies", href: "https://github.com/AnEntrypoint/wireweave/blob/main/src/fsm.js" }
 quickstart:
   heading: Quick start
   lines:

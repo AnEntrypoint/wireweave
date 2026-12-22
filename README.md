@@ -19,9 +19,8 @@ npm i github:AnEntrypoint/wireweave
 ```js
 import { createWireweave } from 'wireweave';
 import * as NostrTools from 'nostr-tools';
-import * as XState from 'xstate';
 
-const ww = createWireweave({ nostrTools: NostrTools, xstate: XState });
+const ww = createWireweave({ nostrTools: NostrTools });
 ww.pool.connect();
 ww.auth.loadFromStorage() || ww.auth.generateKey();
 ww.servers.init();
@@ -66,15 +65,14 @@ each also exported via subpath: `wireweave/relay-pool`, `wireweave/voice`, `wire
 ```js
 import { createDataSession, createFSM, NostrAuth, RelayPool } from 'wireweave';
 import * as NostrTools from 'nostr-tools';
-import * as xstate from 'xstate';
 
-const fsm = createFSM(xstate);
+const fsm = createFSM();
 const auth = new NostrAuth({ nostrTools: NostrTools });
 auth.loadFromStorage() || auth.generateKey();
 const pool = new RelayPool({ verifyEvent: NostrTools.verifyEvent });
 pool.connect();
 
-const session = createDataSession({ fsm, xstate, relayPool: pool, auth, namespace: 'mygame' });
+const session = createDataSession({ fsm, relayPool: pool, auth, namespace: 'mygame' });
 session.addEventListener('peer-open',  (e) => console.log('peer up', e.detail.peerPubkey));
 session.addEventListener('data',       (e) => handleFrame(e.detail.peerPubkey, e.detail.data));
 session.addEventListener('peer-close', (e) => console.log('peer down', e.detail.peerPubkey));
@@ -97,7 +95,7 @@ import * as ndc from 'node-datachannel';
 import { RTCPeerConnection as PolyfillRTCPeerConnection } from 'node-datachannel/polyfill';
 
 const session = createDataSession({
-  fsm, xstate, relayPool: pool, auth, namespace: 'mygame',
+  fsm, relayPool: pool, auth, namespace: 'mygame',
   createPeerConnection: (config) => {
     const nativePc = new ndc.PeerConnection('peer', {
       iceServers: config.iceServers.map(s => s.urls),
@@ -229,7 +227,7 @@ await tools.call('feedback_update', {
 
 The adapter exports JSON Schema tool definitions and `callTool({ name, arguments })`, returning MCP-shaped text content and `isError` on failure. Register these in your existing tool server. Reads refresh relay history before returning; writes require the actual developer signer. JSON metadata and visitor text remain untrusted data when shown to an agent or rendered in a UI.
 
-For Node tools, import the feedback subpath directly; it does not need xstate or a browser:
+For Node tools, import the feedback subpath directly; it does not need a browser:
 
 ```js
 import WebSocket from 'ws';

@@ -1,9 +1,11 @@
 import { replaceableTs, replaceableLead } from './dtag.js';
 import { readLinkStats } from './voice-stats.js';
 import { qualityDtag, normalizeQuality, buildQualityContent, mayChangeQuality, resolveHubConfig, mungeRemoteOpus } from './voice-quality.js';
-import { VOICE_SETTINGS, BY_KEY, voiceDefaults, clampSetting, opusFmtp, RENEGOTIATE_KEYS, HUB_KEYS, VIDEO_WANTS } from './voice-settings.js';
+import { BY_KEY, voiceDefaults, clampSetting, opusFmtp, RENEGOTIATE_KEYS, HUB_KEYS, VIDEO_WANTS } from './voice-settings.js';
 import { CAMERA_KEYS, SCREEN_KEYS, VIDEO_SENDER_KEYS, cameraConstraints, screenConstraints, applyPeerVideo, applyAllVideo, constrainLiveVideo, replaceCamera } from './voice-video.js';
 import { buildClipBus, disposeClipBus, outStream, playClip, clipReadiness, replaceMic } from './voice-clips.js';
+import * as machine from './machine.js';
+import { actorFor } from './machine.js';
 import { createStreamTap } from './vad/stream-tap.js';
 import { deriveRoomId } from './voice-room-id.js';
 import { SEALED_VOICE, VOICE_SIGNAL_TTL_S, voiceStay } from './voice-seal.js';
@@ -15,9 +17,9 @@ import { predictPorts } from './port-predict.js';
 import { ufragOf, candidateFits, heldFor, offerOrder } from './voice-negotiation.js';
 import { SPEAKER_ACTIVE_RMS, frameRms, isActive, stepSpeaking, meterLevel } from './voice-activity.js';
 import { DC_CHUNK_MAX, encodeJson, encodeBytes, decodeFrame, beginSegment, addSegmentPart, finishSegment } from './voice-segment-frames.js';
-import { PEER_STALE_MS, PRESENCE_LAPSE_MS, HUB_CONTRADICT_MS, HUB_UNCONNECTED_MS, buildLiveSet, ownClaim, pickHub, hubContradicted, reelectDelayMs, holdsDisconnectedHub } from './hub-election.js';
+import { PEER_STALE_MS, buildLiveSet, ownClaim, pickHub, hubContradicted, reelectDelayMs, holdsDisconnectedHub } from './hub-election.js';
 import { presenceMark, outOfOrder } from './presence-order.js';
-import { STABLE_HUB_BAN_MS, STABLE_HUB_HOLD_MS, STALL_GAP_MS, STALL_GRACE_MS, linkOf, noteHeartbeat, noteTransport, transportBytes, silenceMs, thresholdMs, linkAlive } from './hub-liveness.js';
+import { STABLE_HUB_BAN_MS, STALL_GAP_MS, STALL_GRACE_MS, linkOf, noteHeartbeat, noteTransport, transportBytes, silenceMs, thresholdMs, linkAlive } from './hub-liveness.js';
 
 
 const DEFAULT_ICE_SERVERS = [
@@ -30,7 +32,6 @@ let ICE_SERVERS = DEFAULT_ICE_SERVERS;
 export const setIceServers = (list) => { if (Array.isArray(list) && list.length) ICE_SERVERS = list; };
 export const getIceServers = () => ICE_SERVERS.slice();
 const isTurnUrl = (u) => typeof u === 'string' && (u.startsWith('turn:') || u.startsWith('turns:'));
-// Relay-only calls are given nothing but relay servers: a STUN server in the list would still be shown the caller's address.
 const relayServers = () => ICE_SERVERS.flatMap((s) => { const urls = (Array.isArray(s.urls) ? s.urls : [s.urls]).filter(isTurnUrl); return urls.length ? [{ ...s, urls }] : []; });
 const RELAY_ONLY_NEEDS_SERVER = 'Relay-only calls need a relay server. Add one in Voice & Audio settings, or turn relay-only calls off.';
 
@@ -52,7 +53,6 @@ const STALL_CHECK = 5000;
 const DISCONNECT_GRACE = 8000;
 
 const CONNECT_TIMEOUT = 8000;
-// The side that only answers cannot restart anything: it waits out the offerer's restart instead of closing under it.
 const ANSWER_TIMEOUT = 30000;
 const CANDIDATE_BATCH_MS = 150;
 const OUTBOUND_START_WAIT_MS = 120;
@@ -76,14 +76,14 @@ import { NO_WEBRTC, webrtcMissing } from './webrtc-available.js';
 
 export class VoiceSession extends EventTarget {
   constructor({
-    fsm, xstate, relayPool, auth, mediaDevices, bans = null, channelIdOf = (name) => name, serverId = '',
+    fsm, xstate = machine, relayPool, auth, mediaDevices, bans = null, channelIdOf = (name) => name, serverId = '',
     onAudioTrack = null, onVideoTrack = null, createPeerConnection = defaultCreatePeerConnection,
     pttMode = true, micSensitivity = SPEAKER_ACTIVE_RMS, noiseSuppression = true,
     echoCancellation = true, autoGainControl = true, audioQuality = DEFAULT_AUDIO_QUALITY, dtx = false, fec = true, audioSettings = null,
     forceRelay = false, createClipVad = null, stableRelay = false, bridge = false
   }) {
     super();
-    if (!fsm || !xstate || !relayPool || !auth || !mediaDevices) throw new Error('VoiceSession: missing deps');
+    if (!fsm || !relayPool || !auth || !mediaDevices) throw new Error('VoiceSession: missing deps');
     this.fsm = fsm; this.xstate = xstate; this.pool = relayPool; this.auth = auth; this.md = mediaDevices; this.bans = bans; this.channelIdOf = channelIdOf;
     this.serverId = serverId;
     this.outcomes = createLinkOutcomes({ also: allLinkOutcomes });
@@ -148,7 +148,6 @@ export class VoiceSession extends EventTarget {
     if (this.roomId) this._publishPresence('heartbeat').catch(() => {});
   }
 
-  // [{ pubkey, why: 'alone' | 'no-carrier' | 'unsupported' | 'off' }]; the 'paths' event says when it changes.
   noPath() { return this.paths.list(); }
 
   _outTrack() { return outStream(this)?.getAudioTracks()[0] || null; }
@@ -340,7 +339,7 @@ export class VoiceSession extends EventTarget {
   setDtx(on) { this.dtx = !!on; }
 
   _initActor() {
-    this.actor = this.xstate.createActor(this.fsm.voiceMachine);
+    this.actor = actorFor(this.xstate, this.fsm.voiceMachine);
     this.actor.subscribe((snap) => this.dispatchEvent(new CustomEvent('state', { detail: { value: snap.value } })));
     this.actor.start();
   }
@@ -902,7 +901,6 @@ export class VoiceSession extends EventTarget {
   async _publishPresence(action) {
     if (!this.auth.isLoggedIn() || !this.roomId) return;
     const address = 'zellous-voice:' + this.roomId;
-    // Changes that come faster than one a second are carried by one later event, which says how things stand then.
     clearTimeout(this._leadTimer);
     const lead = replaceableLead(address);
     if (action !== 'join' && action !== 'leave' && lead > PRESENCE_LEAD_S) {
@@ -1011,12 +1009,10 @@ export class VoiceSession extends EventTarget {
     const shortId = 'nostr-' + event.pubkey.slice(0, 12);
     const prev = this.sfu.seen.get(event.pubkey);
     if (data.action !== 'leave' && prev && (data.ts || 0) < prev.ts) return;
-    // `since` names the sender's session, so a restart is seen even when its join announcement is lost.
     const since = typeof data.since === 'number' ? data.since : 0;
     const reborn = !!prev && data.action !== 'leave' && ((data.action === 'join' && (data.ts || 0) > prev.ts) || (!!since && !!prev.since && since > prev.since));
     if (data.action === 'leave') { this.sfu.seen.delete(event.pubkey); this.sfu.suspect.delete(event.pubkey); }
     else this.sfu.seen.set(event.pubkey, { at: Date.now() - Math.min(Math.max(0, Date.now() - (data.ts || 0)), PRESENCE_LIVE_MS), claim: data.hub || null, cls: typeof data.uplinkClass === 'number' ? data.uplinkClass : 0, stable: data.stableRelay === true, bridge: data.bridge === true, carry: data.carry === true, carryEnd: data.carry === true && data.carryEnd !== false, quality: data.hubQuality && typeof data.hubQuality.bitrateKbps === 'number' ? { bitrateKbps: data.hubQuality.bitrateKbps, stereo: data.hubQuality.stereo !== false, fec: data.hubQuality.fec !== false, source: data.hubQuality.source === 'admin' ? 'admin' : 'hub' } : null, ts: data.ts || 0, since: since || (prev ? prev.since : 0), joinTs: data.action === 'join' ? (data.ts || 0) : reborn ? since : (prev ? prev.joinTs : 0) });
-    // The key of this stay, learnt before anything is sent because of this presence.
     if (reborn) this._stay?.forget(event.pubkey);
     if (data.action !== 'leave') this._stay?.learn(event.pubkey, data.vk);
     if (reborn) this._sfuReborn(event.pubkey, since);
@@ -1080,7 +1076,7 @@ export class VoiceSession extends EventTarget {
     if (!force && !this._sfuShouldHaveConnectionTo(peerPubkey)) return;
     this._cancelReconnect(peerPubkey);
     this.carry?.trying(peerPubkey);
-    const fsmActor = this.xstate.createActor(this.fsm.peerMachine);
+    const fsmActor = actorFor(this.xstate, this.fsm.peerMachine);
     fsmActor.subscribe((snap) => { const p = this.peers.get(peerPubkey); if (p) p.state = snap.value; });
     fsmActor.start();
     const peer = { pc: null, audioEl: null, pendingCandidates: [], bufferedCandidates: [], iceTimer: null, disconnectTimer: null, connectTimer: null, failCount: 0, state: 'new', fsm: fsmActor, _stallInterval: null, remoteDescSet: false, trackEndedRestart: false };
@@ -1136,7 +1132,6 @@ export class VoiceSession extends EventTarget {
         return;
       }
       peer.arrived = { ev, stream };
-      // A retry toward someone who is being carried brings a track with nothing on it: it waits for the connection.
       if (this.carry?.carried(peerPubkey) && pc.connectionState !== 'connected') return;
       this._directAudio(peer, peerPubkey, fsmActor);
     };
@@ -1148,7 +1143,6 @@ export class VoiceSession extends EventTarget {
       const cstr = cand.candidate || '';
       peer.tally?.local(cstr);
       if (peer.relayOnly && !cstr.includes(' typ relay')) return;
-      // One signal for what is gathered together: relays count events per key, and a candidate each runs into the limit.
       peer.pendingCandidates.push(cand);
       if (!peer.iceTimer) peer.iceTimer = setTimeout(() => { peer.iceTimer = null; if (peer.pendingCandidates.length) this._publishSignal(peerPubkey, 'ice', peer.pendingCandidates.splice(0)); }, CANDIDATE_BATCH_MS);
     };
@@ -1156,7 +1150,6 @@ export class VoiceSession extends EventTarget {
     pc.onconnectionstatechange = () => {
       peer.tally?.state();
       this._dbg('conn', { peer: peerPubkey.slice(0, 6), state: pc.connectionState });
-      // A connection that was replaced still reports its own end (outside browsers, after close()); the new one is not its to close.
       if (this.peers.get(peerPubkey) !== peer) return;
       if (pc.connectionState === 'connected') {
         this.carry?.reached(peerPubkey);
@@ -1201,7 +1194,6 @@ export class VoiceSession extends EventTarget {
     if (!peer._stallInterval) peer._stallInterval = setInterval(() => this._checkStall(peer, peerPubkey, fsmActor), STALL_CHECK);
   }
 
-  // An offer nobody has answered yet is slow signalling, not a failed route: restarting would void the answer in flight.
   _armConnectTimer(peer, peerPubkey, fsmActor, wait, waited = wait) {
     peer.connectTimer = setTimeout(() => {
       peer.connectTimer = null;
@@ -1333,7 +1325,6 @@ export class VoiceSession extends EventTarget {
     } else if (this._stay?.seals(from)) { this._dbg('signal-drop', { peer: from.slice(0, 6), type: data?.type, why: 'plain-after-sealed' }); return; }
     if (!data?.type) return;
     const since = typeof data.since === 'number' ? data.since : 0;
-    // Taken only from a box: a carry is between keys of this stay.
     if (data.type.startsWith('carry-')) { if (this._stay?.seals(from)) this.carry?.signal(from, data.type, data.data); return; }
     if (data.type === 'offer' && this._offers.stale(from, since, data.n)) { this._dbg('signal-drop', { peer: from.slice(0, 6), type: 'offer', why: 'stale-offer' }); return; }
     this._dbg('signal', { peer: from.slice(0, 6), type: data.type, known: this.peers.has(from), ageMs: Date.now() - event.created_at * 1000 });
@@ -1536,7 +1527,7 @@ export class VoiceSession extends EventTarget {
   }
 
   _sfuStart() {
-    this.sfu.actor = this.xstate.createActor(this.fsm.sfuMachine);
+    this.sfu.actor = actorFor(this.xstate, this.fsm.sfuMachine);
     this.sfu.actor.start();
     this.sfu.hub = null;
     this.sfu.myClass = undefined;
@@ -1676,8 +1667,6 @@ export class VoiceSession extends EventTarget {
     return buildLiveSet({ now: Date.now(), selfPk: this.auth.pubkey, selfClaim: this._sfuOwnClaim(), selfClass: this.sfu.myClass, selfStable: this.stableRelay, selfJoinTs: this._joinTs, seen: this.sfu.seen, hub: this.sfu.hub, suspect: this.sfu.suspect, peerOf: (pk) => this.peers.get(pk) });
   }
 
-  // Signals can arrive ahead of the presence that announces a restart: a connection already built with the
-  // new session is the one to keep.
   _sfuReborn(pk, since = 0) {
     this.sfu.suspect.delete(pk);
     const stale = this.peers.get(pk);

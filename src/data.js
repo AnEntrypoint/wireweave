@@ -1,3 +1,5 @@
+import * as machine from './machine.js';
+import { actorFor } from './machine.js';
 import { replaceableTs } from './dtag.js';
 import { fragment, Reassembler, MTU_DEFAULT } from './frame.js';
 import { presenceMark, outOfOrder } from './presence-order.js';
@@ -7,7 +9,6 @@ import { createLinkOutcomes, allLinkOutcomes } from './link-outcomes.js';
 import { predictPorts } from './port-predict.js';
 import { ufragOf, candidateFits, heldFor, offerOrder } from './voice-negotiation.js';
 
-// No relay (TURN) server is bundled: the shared public ones granted nothing when measured (2026-12-04).
 const DEFAULT_ICE_SERVERS = [
   { urls: 'stun:stun.l.google.com:19302' },
   { urls: 'stun:stun1.l.google.com:19302' },
@@ -20,7 +21,6 @@ export const getIceServers = () => ICE_SERVERS.slice();
 
 const PRESENCE_EXPIRY = 300000;
 const HEARTBEAT = 30000;
-// A key costs a stranger nothing, so what is held for keys that announce is bounded: by the expiry and by number.
 export const PRESENCE_HELD_MAX = 1000;
 const DISCONNECT_GRACE = 8000;
 const ANSWER_TIMEOUT = 30000;
@@ -40,9 +40,9 @@ const deriveRoomId = async (namespace, room) => {
 const defaultCreatePeerConnection = (config) => new RTCPeerConnection(config);
 
 export class DataSession extends EventTarget {
-  constructor({ fsm, xstate, relayPool, auth, namespace = '', dataChannelOptions = { ordered: true }, iceServers = null, createPeerConnection = defaultCreatePeerConnection, mtu = MTU_DEFAULT, fragmentStaleMs = 10000, maxReassemblyBytes, seal = null, claim = null, presenceFrom = null }) {
+  constructor({ fsm, xstate = machine, relayPool, auth, namespace = '', dataChannelOptions = { ordered: true }, iceServers = null, createPeerConnection = defaultCreatePeerConnection, mtu = MTU_DEFAULT, fragmentStaleMs = 10000, maxReassemblyBytes, seal = null, claim = null, presenceFrom = null }) {
     super();
-    if (!fsm || !xstate || !relayPool || !auth) throw new Error('DataSession: missing deps');
+    if (!fsm || !relayPool || !auth) throw new Error('DataSession: missing deps');
     this.fsm = fsm; this.xstate = xstate; this.pool = relayPool; this.auth = auth;
     this.namespace = namespace;
     this.outcomes = createLinkOutcomes({ also: allLinkOutcomes });
@@ -68,7 +68,7 @@ export class DataSession extends EventTarget {
   _initActor() {
     const machine = this.fsm.dataMachine;
     if (!machine) throw new Error('DataSession: fsm.dataMachine missing');
-    this.actor = this.xstate.createActor(machine);
+    this.actor = actorFor(this.xstate, machine);
     this.actor.subscribe((snap) => this.dispatchEvent(new CustomEvent('state', { detail: { value: snap.value } })));
     this.actor.start();
   }
@@ -232,8 +232,6 @@ export class DataSession extends EventTarget {
     return this.participants.delete('nostr-' + pk.slice(0, 12));
   }
 
-  // presenceSeen is kept in the order keys were last heard. A connected peer is never forgotten, so the order of its
-  // presence holds; past the limit, keys nothing was started with go first.
   _prune(now = Date.now()) {
     let left = false;
     for (const [pk, seen] of this.presenceSeen) {
@@ -257,7 +255,7 @@ export class DataSession extends EventTarget {
   _maybeConnect(peerPubkey) {
     if (!peerPubkey || peerPubkey === this.auth.pubkey || this.peers.has(peerPubkey)) return;
     this._cancelReconnect(peerPubkey);
-    const fsmActor = this.xstate.createActor(this.fsm.peerMachine);
+    const fsmActor = actorFor(this.xstate, this.fsm.peerMachine);
     fsmActor.subscribe((snap) => { const p = this.peers.get(peerPubkey); if (p) p.state = snap.value; });
     fsmActor.start();
     const peer = { pc: null, dc: null, dcUnreliable: null, reassembler: new Reassembler({ staleMs: this.fragmentStaleMs, maxBytes: this.maxReassemblyBytes }), pendingCandidates: [], iceTimer: null, disconnectTimer: null, giveUpTimer: null, failCount: 0, state: 'new', fsm: fsmActor, remoteDescSet: false };
@@ -287,7 +285,6 @@ export class DataSession extends EventTarget {
     };
     pc.onconnectionstatechange = () => {
       peer.tally?.state();
-      // A connection that was replaced still reports its own end (outside browsers, after close()); the new one is not its to close.
       if (this.peers.get(peerPubkey) !== peer) return;
       if (pc.connectionState === 'connected') {
         peer.failCount = 0; this._cancelReconnect(peerPubkey);
@@ -357,7 +354,6 @@ export class DataSession extends EventTarget {
   _doIceRestart(peer, peerPubkey, fsmActor) {
     const pc = peer.pc;
     if (peer.disconnectTimer) { clearTimeout(peer.disconnectTimer); peer.disconnectTimer = null; }
-    // The side that only answers cannot restart: closing under the offerer's restart would void it.
     if (this.auth.pubkey < peerPubkey) {
       if (!peer.giveUpTimer) peer.giveUpTimer = setTimeout(() => {
         peer.giveUpTimer = null;
@@ -384,7 +380,6 @@ export class DataSession extends EventTarget {
     this._applySignal(from, data);
   }
 
-  // One peer's signals are opened in the order they came. What does not open creates nothing.
   _openSignal(from, wrapper) {
     if (!this.seal || typeof wrapper.box !== 'string' || !this.seal.admits(from)) return;
     const session = this.sessionStart;
@@ -398,7 +393,6 @@ export class DataSession extends EventTarget {
   }
 
   _applySignal(from, data) {
-    // A relay hands a session that started again the signals of the one before: they name the session they were for.
     if (data.peerSince && data.peerSince !== this.sessionStart) return;
     if (data.since && data.since < (this.presenceSeen.get(from)?.since || 0)) return;
     if (data.type === 'offer' && (this._offers ||= offerOrder()).stale(from, data.since || 0, data.n)) return;

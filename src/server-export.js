@@ -1,8 +1,4 @@
-// Two files made from a server. A backup holds the signed records themselves: restoring publishes them again, nothing
-// is signed anew, and the policy engine judges them as it did before. A template holds the shape only, with no key,
-// event or person in it, and whoever makes a server from it signs every record. Neither holds messages, files,
-// private channels or their keys, anyone's secret key or an invite code. Design: zellous docs/notes/server-export.md.
-import { dtag, parseDtag, replaceableTs } from './dtag.js';
+import { dtag, parseDtag } from './dtag.js';
 import { requests } from './policy/store.js';
 import { newer, ownerOf } from './policy/resolve.js';
 import { readAll } from './policy/paging.js';
@@ -19,8 +15,6 @@ const TEMPLATE_BYTES = 200 * 1024;
 const LIMITS = { categories: 50, channels: 200, roles: 50, overrides: 500, pages: 20 };
 const SERVER_KIND = 34550;
 const KEPT = new Set(['channels', 'channels-bridge', 'settings', 'roles', 'role', 'member', 'override', 'rules', 'page', 'thread', 'thread-mod', 'ban', 'unban', 'timeout', 'srvkick', 'modnick', 'vmod', 'mute', 'bot', 'store', 'admit']);
-// Who holds which role. A restore leaves these out unless asked: a grant withdrawn since the file was saved, whose
-// withdrawal every relay has lost, would come back.
 export const GRANTS = new Set(['roles', 'member']);
 const CHANNEL_TYPES = ['text', 'announcement', 'voice', 'stage', 'threaded', 'forum', 'page', 'rules'];
 const ROLE_ID = /^[a-z0-9-]{1,32}$/;
@@ -32,7 +26,6 @@ const parsed = (text) => { try { return JSON.parse(text); } catch { return null;
 const addressOf = (event) => event.kind + '|' + event.pubkey + '|' + (tagOf(event, 'd') || '');
 const dtagOfServer = (serverId) => serverId.slice(serverId.indexOf(':') + 1);
 
-// The record's namespace if it is one a backup of this server may hold, else null.
 export const recordOf = (serverId, event) => {
   if (!event || !Array.isArray(event.tags)) return null;
   if (event.kind === SERVER_KIND) return event.pubkey === ownerOf(serverId) && tagOf(event, 'd') === dtagOfServer(serverId) && tagOf(event, 'deleted') !== '1' ? 'server' : null;
@@ -44,7 +37,6 @@ export const recordOf = (serverId, event) => {
   const scope = tagOf(event, 's');
   const mine = d === head || d.startsWith(head + ':') || (scope === serverId) || tagOf(event, 't') === threadTag(serverId);
   if (!mine || (scope !== undefined && scope !== serverId)) return null;
-  // An admission record made by using an invite carries the code.
   if (ns === 'admit' && parsed(event.content)?.invite !== undefined) return null;
   return ns;
 };
@@ -91,14 +83,12 @@ export const createServerExport = ({ pool, auth, policy, servers, channels, role
     if (file.events.length > BACKUP_EVENTS) throw new Error('This backup holds too many records');
     for (const event of file.events) {
       if (!recordOf(serverId, event)) throw new Error('The file holds a record that is not part of this server');
-      // A copy, so that no mark left on the object by an earlier check is taken for a signature.
       const { id, pubkey, sig, kind, tags, content, created_at } = event;
       if (!pool.verifyEvent({ id, pubkey, sig, kind, tags, content, created_at })) throw new Error('A record in this file was changed: its signature does not match');
     }
     return { savedAt: Number(file.savedAt) || 0, events: file.events };
   };
 
-  // What a restore would publish: every record for which no relay holds a newer one, or the same one.
   const plan = async (serverId, records, { grants = false } = {}) => {
     if (servers?.isDeleted?.(serverId)) throw new Error('This server was deleted by its owner and stays deleted');
     const wanted = records.filter((e) => grants || !GRANTS.has(recordOf(serverId, e)));
@@ -231,7 +221,6 @@ export const parseTemplate = (source) => {
   return { name: typeof file.name === 'string' ? file.name.slice(0, 40) : '', categories, channels, everyone: bits(file.everyone), roles, overrides, verification: Math.max(0, Math.min(4, Math.floor(Number(file.verification) || 0))), screening: file.screening === true, automod, pages };
 };
 
-// What the template would let everyone do beyond a new server's default; each needs the person's own yes.
 export const extraForEveryone = (t) => t.everyone.filter((b) => !BUILTIN_ROLES[EVERYONE].allow.includes(b));
 
 const applyTemplate = async ({ servers, channels, roles, invites, pages, wait }, t, { name, color, allowExtra = false, onProgress = null } = {}) => {

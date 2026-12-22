@@ -90,14 +90,11 @@ export class Bans extends EventTarget {
   }
 
   botOf(serverId, pubkey) { return this._state(serverId)?.bots.get(pubkey) || null; }
-  // Kept apart from refuses(): a bot's post is held and shown once its grant is read, never thrown away.
   botRefuses(serverId, channelId, pubkey, atSec = nowSec()) {
     const state = this._state(serverId);
     return !!state?.bots.has(pubkey) && !botAllows(state, pubkey, channelId, atSec, { goodAsOf: this.goodAsOf(serverId) });
   }
 
-  // Null while most relays answer. Otherwise the time that stopped being so, and nothing a bot said since is shown:
-  // the relays that are gone may be the ones holding its revocation.
   goodAsOf() { return this._goodAsOf; }
   _health() {
     const total = this.pool.urls?.length;
@@ -132,7 +129,6 @@ export class Bans extends EventTarget {
     return verdict.reason === 'banned' || verdict.reason === 'timed-out' ? 'banned-or-timed-out' : verdict.reason;
   }
 
-  // The same engine every reader runs decides whether an action would count, so a role of any name works.
   _assertMay(serverId, bit, target) {
     if (!this.auth?.isLoggedIn()) throw new Error('Not logged in');
     if (!this.policy || !serverId) return;
@@ -189,12 +185,6 @@ export class Bans extends EventTarget {
     });
     this.pool.publish(signed);
     this.audit?.record(serverId, 'timeout-lifted', { subject: pubkey });
-  }
-
-  _mayModerate(serverId, author, target, action) {
-    const s = this.policy.state(serverId);
-    if (target === s.owner) return false;
-    return author === s.owner || (bitsOf(s, author).has(MODERATION[action]) && positionOf(s, author) > positionOf(s, target));
   }
 
   async kickFromVoice(serverId, pubkey, { quiet = false } = {}) {

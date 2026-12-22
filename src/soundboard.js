@@ -1,4 +1,4 @@
-import { dtag, replaceableTs } from './dtag.js';
+import { replaceableTs } from './dtag.js';
 import { builtinClips, sha256Hex } from './soundboard-builtin.js';
 import {
   SOUNDBOARD_KIND, MAX_CLIP_BYTES, MAX_CLIP_MS, MAX_CLIPS_PER_MEMBER, BUILTIN_AUTHOR,

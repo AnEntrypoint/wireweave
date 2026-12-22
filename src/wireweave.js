@@ -6,6 +6,7 @@ import * as voiceQuality from './voice-quality.js';
 import * as mentions from './mentions.js';
 import { createAuth } from './auth.js';
 import { createFSM } from './fsm.js';
+import * as machine from './machine.js';
 import { createVoiceSession } from './voice.js';
 import { createChat } from './chat.js';
 import { createChannels } from './channels.js';
@@ -50,7 +51,7 @@ import { createServerExport } from './server-export.js';
 
 export const createWireweave = ({
   nostrTools,
-  xstate,
+  xstate = machine,
   storage = (typeof localStorage !== 'undefined' ? localStorage : null),
   extension = (typeof window !== 'undefined' ? window.nostr : null),
   relays,
@@ -61,7 +62,6 @@ export const createWireweave = ({
   WebSocketImpl = (typeof WebSocket !== 'undefined' ? WebSocket : null)
 } = {}) => {
   if (!nostrTools) throw new Error('wireweave: nostrTools required');
-  if (!xstate) throw new Error('wireweave: xstate required');
   if (!storage) throw new Error('wireweave: storage required (no localStorage in this env — pass a {getItem,setItem,removeItem} adapter)');
 
   const fsm = createFSM(xstate);
@@ -92,7 +92,6 @@ export const createWireweave = ({
   const unread = createUnread({ relayPool: pool, auth, storage });
   const forum = createForum({ relayPool: pool, auth, isRoleOf: (sid, pk) => roles.getRole(sid, pk), mayRemove });
   const invites = createInvites({ relayPool: pool, auth, policy });
-  // Events and votes follow the rules messages do (zellous docs/notes/polls-and-events.md).
   const unwelcome = (sid, cid, event) => !!bans.botOf(sid, event.pubkey) || bans.refuses(sid, cid, event.pubkey, 'view', event.created_at);
   const events = createEvents({
     relayPool: pool, auth,
@@ -126,11 +125,9 @@ export const createWireweave = ({
   });
   const entryOf = (sid, cid) => (channels.serverId === sid ? channels.channels.find((c) => c.id === cid) || null : null);
   const privateSessions = createPrivateSessions({ relayPool: pool, auth, policy, nostrTools, healthy: () => bans.goodAsOf() === null, channelEntry: entryOf, keeps: (sid) => channels.serverId === sid });
-  // A channel whose entry has not arrived is treated as private if its id is shaped like one: nothing leaves in the clear by being early.
   const isPrivate = (sid, cid) => { const entry = entryOf(sid, cid); return entry ? entry.type === PRIVATE_TYPE : CHANNEL_ID.test(cid || ''); };
   chat.sealed = (sid, cid) => (isPrivate(sid, cid) ? (CHANNEL_ID.test(cid) && privateSessions.open(sid, cid)) || false : null);
   channels.sealedName = (sid, cid) => privateSessions.rooms.get(sid + '|' + cid)?.name || '';
-  // Unread marks and pings of a private channel come from what its room opened: no relay can count what only a key reads.
   const gonePrivate = (sid, event) => chat._isGone({ id: event.id, userId: event.pubkey, timestamp: event.created_at * 1000 }, sid);
   privateSessions.addEventListener('changed', (e) => {
     channels.refresh();
@@ -139,7 +136,6 @@ export const createWireweave = ({
     const room = privateSessions.rooms.get(serverId + '|' + channelId);
     if (room) unread.setSealed(serverId, channelId, room.messages.filter((m) => !m.edit && privateSessions.lineOf(m) !== null && !gonePrivate(serverId, m.event)).map((m) => ({ id: m.event.id, pubkey: m.event.pubkey, created_at: m.event.created_at, kind: 42, tags: [], content: privateSessions.lineOf(m), sealed: true })));
   });
-  // The private channels of the other joined servers are opened too, so their marks show before one goes there.
   const elsewhere = new Map();
   const OTHER_ROOMS = 20;
   const openElsewhere = (sid) => {
@@ -163,7 +159,6 @@ export const createWireweave = ({
       privateSessions.drop(sid);
     }
   };
-  // Every private channel one is let into is opened, for its name and for the key duty of whoever hands keys out.
   channels.addEventListener('updated', () => {
     const sid = channels.serverId;
     for (const c of channels.channels) if (c.type === PRIVATE_TYPE && CHANNEL_ID.test(c.id) && auth.pubkey && mayHold(policy.state(sid), auth.pubkey, c.id)) privateSessions.open(sid, c.id);
@@ -181,8 +176,6 @@ export const createWireweave = ({
   unread.gate = (serverId, channelId, event) => chat._refuses(serverId, channelId, event) || bans.botRefuses(serverId, channelId, event.pubkey, event.created_at);
   policy.addEventListener('updated', () => { chat.pruneRefused(); chat.repace(); reactions.refresh(); forum.refresh(); });
   policy.addEventListener('updated', (e) => { events.rulesChanged(e.detail.serverId); polls.rulesChanged(); });
-  // A vote counts from someone who could post in the poll's channel when voting. A poll without a message to say
-  // where it is, is taken to be where the reader is.
   const pollPlace = (meta) => (meta?.serverId ? meta : chat.getChannelContext());
   polls.rules = {
     refused: (meta, pubkey, atSec) => {
