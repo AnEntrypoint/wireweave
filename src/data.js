@@ -446,6 +446,7 @@ export class DataSession extends EventTarget {
         if (this.peers.get(peerPubkey) !== peer || pc.connectionState === 'connected' || this.links.pathOf(peerPubkey).path === 'forwarded') return;
         this._closePeer(peerPubkey); this._scheduleReconnect(peerPubkey, ++peer.failCount);
       }, ANSWER_WAIT_MS);
+      this._answerFailed(peer, peerPubkey);
       return;
     }
     peer.failCount++;
@@ -456,9 +457,22 @@ export class DataSession extends EventTarget {
     });
   }
 
+  _answerFailed(peer, peerPubkey) {
+    if (!this.links.answerFailed(peerPubkey, peer)) return;
+    this._publishSignal(peerPubkey, 'restart', null);
+    if (!peer.rebuild) return;
+    this._closePeer(peerPubkey);
+    this._maybeConnect(peerPubkey);
+  }
+
   _restart(peer, peerPubkey, fsmActor) {
     const pc = peer.pc;
-    if (!restartsIce(pc)) { this._closePeer(peerPubkey); this._scheduleReconnect(peerPubkey, peer.failCount); return; }
+    if (!restartsIce(pc)) {
+      if (pc.connectionState === 'connected') return;
+      this._closePeer(peerPubkey);
+      this._scheduleReconnect(peerPubkey, peer.failCount);
+      return;
+    }
     fsmActor.send({ type: 'restart' });
     this._armRound(peer, peerPubkey, fsmActor);
     pc.createOffer({ iceRestart: true })
@@ -511,7 +525,7 @@ export class DataSession extends EventTarget {
     if (!this.peers.has(from)) this._maybeConnect(from);
     const peer = this.peers.get(from); if (!peer) return;
     const pc = peer.pc; const fsmActor = peer.fsm;
-    if (data.type === 'restart') { if (this.auth.pubkey > from) this._restart(peer, from, fsmActor); return; }
+    if (data.type === 'restart') { this.links.takeOffer(from, peer, data); if (this.auth.pubkey > from) this._restart(peer, from, fsmActor); return; }
     const addCands = (cands) => cands.filter(c => this.links.routes.admits(from, c.candidate)).forEach(c => pc.addIceCandidate(new RTCIceCandidate(c)).catch(this._signalFailed(from, 'candidate')));
     const early = (this._early ||= heldFor());
     const fits = (c) => candidateFits(c, pc.remoteDescription?.sdp);
@@ -540,7 +554,7 @@ export class DataSession extends EventTarget {
     }
   }
 
-  async _publishSignal(toPubkey, type, data, extra = type === 'offer' ? { n: Date.now(), ...this.links.offerFlags(toPubkey) } : {}) {
+  async _publishSignal(toPubkey, type, data, extra = type === 'offer' ? { n: Date.now(), ...this.links.offerFlags(toPubkey) } : type === 'restart' ? this.links.offerFlags(toPubkey) : {}) {
     if (!this.auth.pubkey || !this.roomId) return;
     const roomId = this.roomId;
     const body = { type, data, since: this.sessionStart, peerSince: this.presenceSeen.get(toPubkey)?.since || undefined, ...extra };

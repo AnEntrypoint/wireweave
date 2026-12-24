@@ -1300,6 +1300,7 @@ export class VoiceSession extends EventTarget {
         if (this.peers.get(peerPubkey) !== peer || pc.connectionState === 'connected' || this._forwarded(peerPubkey)) return;
         this._closePeer(peerPubkey); this._scheduleReconnect(peerPubkey, ++peer.failCount);
       }, ANSWER_TIMEOUT);
+      this._answerFailed(peer, peerPubkey);
       return;
     }
     peer.failCount++;
@@ -1310,9 +1311,22 @@ export class VoiceSession extends EventTarget {
     });
   }
 
+  _answerFailed(peer, peerPubkey) {
+    if (!this.links.answerFailed(peerPubkey, peer)) return;
+    this._publishSignal(peerPubkey, 'restart', null);
+    if (!peer.rebuild) return;
+    this._closePeer(peerPubkey);
+    this._maybeConnect(peerPubkey);
+  }
+
   _restart(peer, peerPubkey, fsmActor) {
     const pc = peer.pc;
-    if (!restartsIce(pc)) { this._closePeer(peerPubkey); this._scheduleReconnect(peerPubkey, peer.failCount); return; }
+    if (!restartsIce(pc)) {
+      if (pc.connectionState === 'connected') return;
+      this._closePeer(peerPubkey);
+      this._scheduleReconnect(peerPubkey, peer.failCount);
+      return;
+    }
     fsmActor.send({ type: 'restart' });
     this._armRound(peer, peerPubkey, fsmActor);
     pc.createOffer({ iceRestart: true })
@@ -1371,7 +1385,7 @@ export class VoiceSession extends EventTarget {
     const peer = this.peers.get(from); if (!peer) return;
     if (since) peer.since = Math.max(peer.since || 0, since);
     const pc = peer.pc; const fsmActor = peer.fsm;
-    if (data.type === 'restart') { if (this.auth.pubkey > from) this._restart(peer, from, fsmActor); return; }
+    if (data.type === 'restart') { this.links.takeOffer(from, peer, data); if (this.auth.pubkey > from) this._restart(peer, from, fsmActor); return; }
     const addCands = (cands) => cands.filter((c) => this.links.routes.admits(from, c.candidate)).forEach(c => pc.addIceCandidate(new RTCIceCandidate(c)).catch((e) => this._dbg('ice-add-fail', { peer: from.slice(0, 6), err: String(e && e.message).slice(0, 80) })));
     const fits = (c) => candidateFits(c, pc.remoteDescription?.sdp);
     const drainBuf = () => { addCands(peer.bufferedCandidates.splice(0)); addCands(this._early.take(from, fits)); };
@@ -1410,7 +1424,7 @@ export class VoiceSession extends EventTarget {
     this._emit('participants', { list: this.getParticipants() });
   }
 
-  async _publishSignal(toPubkey, type, data, extra = type === 'offer' ? { n: Date.now(), ...this.links.offerFlags(toPubkey) } : {}) {
+  async _publishSignal(toPubkey, type, data, extra = type === 'offer' ? { n: Date.now(), ...this.links.offerFlags(toPubkey) } : type === 'restart' ? this.links.offerFlags(toPubkey) : {}) {
     if (!this.auth.pubkey || !this.roomId) return;
     this._dbg('pub', { peer: toPubkey.slice(0, 6), type, n: Array.isArray(data) ? data.length : 1 });
     const room = this.roomId;

@@ -49,12 +49,14 @@ export const whyNoDirect = (pc) => {
   return 'both sides have public addresses but no check got through: a NAT that changes ports per destination, or a firewall, is in the way';
 };
 
+const copyOf = (servers) => servers.map((s) => ({ ...s, urls: Array.isArray(s.urls) ? [...s.urls] : s.urls }));
+
 export const createRoutes = ({ servers, forwardable = () => false }) => {
   const entries = new Map();
   const entry = (pk) => entries.get(pk) || entries.set(pk, { rounds: 0, turn: false, why: '' }).get(pk);
   return {
     turnAllowed: (pk) => !!entries.get(pk)?.turn,
-    iceServers: (pk) => (entries.get(pk)?.turn ? servers() : withoutTurn(servers())),
+    iceServers: (pk) => (entries.get(pk)?.turn ? copyOf(servers()) : withoutTurn(servers())),
     why: (pk) => entries.get(pk)?.why || '',
     rounds: (pk) => entries.get(pk)?.rounds || 0,
     admits: (pk, line) => !!entries.get(pk)?.turn || !isRelayCandidate(line),
@@ -62,7 +64,7 @@ export const createRoutes = ({ servers, forwardable = () => false }) => {
     allowTurn(pk, pc) {
       entry(pk).turn = true;
       if (typeof pc?.setConfiguration !== 'function') return false;
-      pc.setConfiguration({ ...(pc.getConfiguration?.() || {}), iceServers: servers() });
+      pc.setConfiguration({ ...(pc.getConfiguration?.() || {}), iceServers: copyOf(servers()) });
       return true;
     },
     dropTurn(pk, pc) {

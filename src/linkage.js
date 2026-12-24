@@ -174,6 +174,12 @@ export const createLinkage = ({ auth, servers, connections, forward = true, dema
       fail(routes.why(pk));
       return reconnect();
     },
+    answerFailed(pk, peer) {
+      if (routes.failed(pk, peer.pc) !== 'turn') return false;
+      warn('wireweave: every direct attempt with ' + pk.slice(0, 8) + ' failed (' + routes.why(pk) + ') and nobody can forward; falling back to the TURN relay');
+      if (!routes.allowTurn(pk, peer.pc)) peer.rebuild = true;
+      return true;
+    },
     connected(pk, peer) {
       peer.mesh?.open();
       check();
