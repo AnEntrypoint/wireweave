@@ -69,12 +69,14 @@ table ip filter {
   return { name, ns, router, publicAddress, nat };
 };
 
-export const blockUdp = (host) => nft(host.router, 'table ip blockudp { chain forward { type filter hook forward priority -10; meta l4proto udp drop; } }');
+const forwardTable = (name, ...drops) => ['table ip ' + name + ' {', 'chain forward {', 'type filter hook forward priority -10;', ...drops, '}', '}', ''].join('\n');
+
+export const blockUdp = (host) => nft(host.router, forwardTable('blockudp', 'meta l4proto udp drop;'));
 export const unblockUdp = (host) => inside(host.router, 'nft', 'delete', 'table', 'ip', 'blockudp');
 
 export const blockBetween = (a, b) => {
   for (const [from, to] of [[a, b], [b, a]]) {
-    nft(from.router, `table ip blockpeer { chain forward { type filter hook forward priority -10; ip daddr ${to.publicAddress} drop; ip saddr ${to.publicAddress} drop; } }`);
+    nft(from.router, forwardTable('blockpeer', 'ip daddr ' + to.publicAddress + ' drop;', 'ip saddr ' + to.publicAddress + ' drop;'));
   }
 };
 
