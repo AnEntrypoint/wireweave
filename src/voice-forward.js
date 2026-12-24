@@ -8,11 +8,11 @@ const STAMP = 8;
 
 const audioSenders = (pc) => (pc?.getTransceivers?.() || []).filter((t) => t.receiver?.track?.kind === 'audio').map((t) => t.sender).filter(Boolean);
 
-const inboundAudioPackets = async (pc) => {
+export const inboundPackets = async (pc, kind) => {
   if (typeof pc.getStats !== 'function') return null;
   const report = await pc.getStats();
   let packets = 0;
-  report.forEach((r) => { if (r.type === 'inbound-rtp' && r.kind === 'audio') packets += r.packetsReceived || 0; });
+  report.forEach((r) => { if (r.type === 'inbound-rtp' && r.kind === kind) packets += r.packetsReceived || 0; });
   return packets;
 };
 
@@ -95,7 +95,7 @@ export const createVoiceForward = (session, { codec: given, now = () => Date.now
       const peer = session.peers.get(pk);
       if (!peer?.arrived || !connected(pk)) { entry.packets = null; entry.growing = 0; continue; }
       let packets;
-      try { packets = await inboundAudioPackets(peer.pc); } catch { continue; }
+      try { packets = await inboundPackets(peer.pc, 'audio'); } catch { continue; }
       if (heard.get(pk) !== entry || session.peers.get(pk) !== peer) continue;
       entry.growing = packets !== null && entry.packets !== null && packets > entry.packets ? entry.growing + 1 : 0;
       entry.packets = packets;

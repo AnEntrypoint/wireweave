@@ -15,6 +15,7 @@ import { DEFAULT_KBPS } from './mesh/plan.js';
 import { restartsIce } from './restart-ice.js';
 import { createLinkOutcomes, allLinkOutcomes } from './link-outcomes.js';
 import { createVoiceForward } from './voice-forward.js';
+import { createVideoForward } from './voice-video-forward.js';
 import { createPaths } from './voice-paths.js';
 import { predictPorts } from './port-predict.js';
 import { ufragOf, candidateFits, heldFor, offerOrder } from './voice-negotiation.js';
@@ -78,6 +79,7 @@ export class VoiceSession extends EventTarget {
     this.serverId = serverId;
     this.outcomes = createLinkOutcomes({ also: allLinkOutcomes });
     this.forward = createVoiceForward(this);
+    this.videoForward = createVideoForward(this);
     this.paths = createPaths(this);
     this.links = createLinkage({
       auth, forward, portMapper, capacity, demand: { voice: DEFAULT_KBPS.voice },
@@ -367,6 +369,7 @@ export class VoiceSession extends EventTarget {
       if (epoch !== this._epoch) return;
       this._startHeartbeat();
       this.forward.start();
+      this.videoForward.start();
       this.pollTimer = setInterval(() => { this._poll().catch(() => {}); }, STATS_POLL_MS);
       this.pollTimer?.unref?.();
       this._subscribeBanEnforcement();
@@ -393,6 +396,7 @@ export class VoiceSession extends EventTarget {
     this._stopHeartbeat();
     if (this.pollTimer) { clearInterval(this.pollTimer); this.pollTimer = null; }
     this.forward.stop();
+    this.videoForward.stop();
     this.paths.stop();
     for (const pk of Array.from(this.peers.keys())) this._closePeer(pk);
     this.peers.clear();
@@ -482,6 +486,7 @@ export class VoiceSession extends EventTarget {
     const screen = !!on && this.screenSharing;
     const local = this.participants.get('local'); if (local) { local.hasVideo = on; local.screen = screen; }
     for (const pk of this._reachable()) this._sendJSON(pk, { type: 'video', on: !!on, screen });
+    this.videoForward.sync();
     this._emit('local-video', { stream: on ? this.cameraStream : null });
     this._emit('participants', { list: this.getParticipants() });
   }
@@ -777,8 +782,10 @@ export class VoiceSession extends EventTarget {
     const obj = frame.obj;
     const peer = this.peers.get(peerPubkey);
     if (obj.type === 'video-want') { if (peer && VIDEO_WANTS.includes(obj.q)) { peer.videoWant = obj.q; applyPeerVideo(this, peer); } }
+    else if (obj.type === 'video-key') this.videoForward.keyframe();
     else if (obj.type === 'video') {
-      const on = !!obj.on && !forwarded;
+      if (!obj.on) this.videoForward.drop(peerPubkey);
+      const on = !!obj.on && (!forwarded || this.videoForward.hears(peerPubkey));
       if (peer) { peer.videoOn = on; peer.videoScreen = !!obj.screen; }
       this._setRemoteVideo(peerPubkey, on, !!obj.screen);
     } else if (obj.type === 'seg-meta') {
@@ -792,16 +799,32 @@ export class VoiceSession extends EventTarget {
 
   _onMeshMessage(from, kind, payload) {
     if (kind === KIND.VOICE) this.forward.receive(from, payload);
+    else if (kind === KIND.VIDEO) this.videoForward.receive(from, payload);
     else if (kind === KIND.CONTROL && this._admits(from)) this._dcOnMessage(payload[3] === 0x4a ? new TextDecoder().decode(payload) : payload.slice().buffer, from, true);
   }
 
   _onPath(path) {
     this._emit('peer-path', path);
     const pk = path.peerPubkey;
-    if (path.path === 'forwarded') { this._setRemoteVideo(pk, false); this._setConnectionQuality(pk, 'fair'); }
+    if (path.path === 'forwarded') { if (!this.videoForward.hears(pk)) this._setRemoteVideo(pk, false); this._setConnectionQuality(pk, 'fair'); }
     else if (path.path === 'none' && this.peers.get(pk)?.pc?.connectionState !== 'connected') this._setConnectionQuality(pk, 'poor');
     else if (path.path === 'direct' && this.peers.get(pk)?.dc?.readyState === 'open') this._sendVideoState(pk);
     this.forward.sync();
+    this.videoForward.sync();
+  }
+
+  _showCarriedVideo(peerPubkey, player, screen) {
+    const stream = player.stream || new MediaStream([player.track]);
+    this.onVideoTrack?.({ peerPubkey, track: player.track, stream });
+    this._setRemoteVideo(peerPubkey, true, screen);
+  }
+
+  _hideCarriedVideo(peerPubkey) {
+    const direct = this.peers.get(peerPubkey)?.videoArrived;
+    if (direct && this.links.mesh?.pathOf(peerPubkey).path === 'direct') {
+      this.onVideoTrack?.({ peerPubkey, ...direct });
+      this._setRemoteVideo(peerPubkey, !!this.peers.get(peerPubkey).videoOn);
+    } else this._setRemoteVideo(peerPubkey, false);
   }
 
   peerPath(peerPubkey) { return this.links.pathOf(peerPubkey); }
@@ -963,6 +986,7 @@ export class VoiceSession extends EventTarget {
       if (this._admits(pk)) continue;
       this._closePeer(pk);
       this.forward.forget(pk);
+      this.videoForward.forget(pk);
       this.links.forget(pk);
     }
   }
@@ -1004,6 +1028,7 @@ export class VoiceSession extends EventTarget {
     this._dbg('reborn', { peer: pk.slice(0, 6) });
     if (stale) this._closePeer(pk, { quiet: true, replacing: true });
     this.forward.forget(pk);
+    this.videoForward.forget(pk);
     this.links.forget(pk);
     this._cancelReconnect(pk);
   }
@@ -1018,6 +1043,7 @@ export class VoiceSession extends EventTarget {
     this._cancelReconnect(pk);
     this._closePeer(pk);
     this.forward.forget(pk);
+    this.videoForward.forget(pk);
     this.links.forget(pk);
   }
 
@@ -1110,6 +1136,7 @@ export class VoiceSession extends EventTarget {
         ev.track.onunmute = () => this._setRemoteVideo(peerPubkey, true);
         ev.track.onmute = () => this._setRemoteVideo(peerPubkey, false);
         ev.track.onended = () => this._setRemoteVideo(peerPubkey, false);
+        peer.videoArrived = { track: ev.track, stream };
         this.onVideoTrack?.({ peerPubkey, track: ev.track, stream });
         return;
       }
@@ -1474,7 +1501,7 @@ export class VoiceSession extends EventTarget {
   debug() {
     const peers = [];
     for (const [pk, peer] of this.peers) peers.push({ pubkey: pk.slice(0, 12), fsmState: peer.fsm?.getSnapshot().value, iceState: peer.pc?.iceConnectionState, connState: peer.pc?.connectionState, candidates: peer.pendingCandidates.length, buffered: peer.bufferedCandidates.length });
-    return { fsm: this.actor?.getSnapshot().value, peers, participants: this.getParticipants(), paths: this.links.paths(), mesh: this.links.mesh?.status() || null, forward: this.forward.status(), retrySchedule: this.retrySchedule, outcomes: this.outcomes.snapshot() };
+    return { fsm: this.actor?.getSnapshot().value, peers, participants: this.getParticipants(), paths: this.links.paths(), mesh: this.links.mesh?.status() || null, forward: this.forward.status(), videoForward: this.videoForward.status(), retrySchedule: this.retrySchedule, outcomes: this.outcomes.snapshot() };
   }
 
   heal() {

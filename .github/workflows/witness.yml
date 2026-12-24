@@ -13,7 +13,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scenario: [cone, symmetric, udp-blocked, forwarded, mesh, public]
+        scenario: [cone, symmetric, udp-blocked, forwarded, voice-forwarded, mesh, public]
     env:
       PLAYWRIGHT_BROWSERS_PATH: /home/runner/pw-browsers
     steps:

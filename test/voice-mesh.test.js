@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import * as NT from 'nostr-tools';
 import { VoiceSession, setIceServers, getIceServers } from '../src/voice.js';
 import { createVoiceForward, FORWARD_OVERLAP_MS } from '../src/voice-forward.js';
+import { createVideoForward, VIDEO_MTU } from '../src/voice-video-forward.js';
 import { createFSM } from '../src/fsm.js';
 import { KIND } from '../src/linkage.js';
 import { STUN_SERVERS } from '../src/direct.js';
@@ -119,4 +120,50 @@ test('received frames play until the direct audio delivers, and late frames do n
   assert.deepEqual(w.dropped, [w.them]);
   w.forward.receive(w.them, payload);
   assert.equal(w.forward.hears(w.them), false);
+});
+
+test('a forwarded peer is sent the camera over the mesh, and a lost frame is answered by asking for a key frame', () => {
+  const them = person();
+  const camera = { kind: 'video' };
+  const frames = [];
+  const asked = [];
+  const shown = [];
+  const hidden = [];
+  const decoded = [];
+  const demands = [];
+  let onChunk = null;
+  let keys = 0;
+  let path = 'direct';
+  const session = {
+    peers: new Map(), pubkeyByShortId: new Map([['nostr-' + them.slice(0, 12), them]]), screenSharing: false,
+    audioSettings: new VoiceSession({ auth: { pubkey: 'f'.repeat(64) }, relayPool: {}, fsm: createFSM(), mediaDevices: {}, portMapper: null }).audioSettings,
+    cameraStream: { getVideoTracks: () => [camera] },
+    links: { mesh: { pathOf: () => ({ path }), multicast: (listeners, kind, payload) => frames.push({ listeners, kind, payload }) }, setDemand: (d) => demands.push(d) },
+    _admits: () => true, _may: () => true, _dbg() {}, _sendJSON: (pk, obj) => asked.push(obj.type),
+    _showCarriedVideo: (pk) => shown.push(pk), _hideCarriedVideo: (pk) => hidden.push(pk),
+  };
+  const codec = {
+    encode: (track, chunk) => { onChunk = chunk; return { keyframe: () => { keys += 1; }, stop() {} }; },
+    decode: () => ({ track: {}, push: (data, key, stamp) => decoded.push({ length: data.length, key, stamp }), stop() {} }),
+  };
+  const video = createVideoForward(session, { codec });
+  video.sync();
+  assert.equal(onChunk, null, 'nothing is encoded for a direct pair');
+  path = 'forwarded';
+  video.sync();
+  assert.equal(keys, 1);
+  assert.ok(demands.at(-1).bulk > 0, 'the planner is told video is being sent');
+  onChunk(new Uint8Array(30000).fill(7), true, 5);
+  assert.equal(frames.length, 3, 'a large frame is cut into datagrams');
+  assert.ok(frames.every((f) => f.kind === KIND.VIDEO && f.payload.length <= VIDEO_MTU));
+  onChunk(Uint8Array.of(1), false, 6);
+  onChunk(Uint8Array.of(2), false, 7);
+  onChunk(Uint8Array.of(3), false, 8);
+  const sent = frames.map((f) => f.payload);
+  for (const part of [...sent.slice(0, 4), sent[5]]) video.receive(them, part);
+  assert.deepEqual(shown, [them]);
+  assert.deepEqual(decoded, [{ length: 30000, key: true, stamp: 5 }, { length: 1, key: false, stamp: 6 }], 'the frame after a gap is not decoded');
+  assert.deepEqual(asked, ['video-key']);
+  video.drop(them);
+  assert.deepEqual(hidden, [them]);
 });

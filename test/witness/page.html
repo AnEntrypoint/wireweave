@@ -13,6 +13,7 @@
 <script type="module">
 import * as nostrTools from 'nostr-tools';
 import { DataSession, setIceServers } from '/src/data.js';
+import { VoiceSession, setIceServers as setVoiceIceServers } from '/src/voice.js';
 import { createFSM } from '/src/fsm.js';
 import { createRelayPool } from '/src/relay-pool.js';
 import { createAuth } from '/src/auth.js';
@@ -102,7 +103,49 @@ const selected = async () => {
   return out;
 };
 
+const voiceFrames = new Map();
+let voiceSession = null;
+
+const showVideo = ({ peerPubkey, stream }) => {
+  document.getElementById('video-' + peerPubkey)?.remove();
+  const video = document.createElement('video');
+  video.id = 'video-' + peerPubkey;
+  video.muted = true;
+  video.autoplay = true;
+  video.srcObject = stream;
+  document.body.append(video);
+  const count = () => { voiceFrames.set(peerPubkey, (voiceFrames.get(peerPubkey) || 0) + 1); if (video.isConnected) video.requestVideoFrameCallback(count); };
+  video.requestVideoFrameCallback(count);
+  video.play().catch((e) => push('page-error', { text: String(e) }));
+};
+
+const startVoice = async ({ relays, room, iceServers }) => {
+  if (iceServers) setVoiceIceServers(iceServers);
+  const auth = createAuth({ nostrTools });
+  auth.generateKey();
+  pool = createRelayPool({ relays, verifyEvent: nostrTools.verifyEvent });
+  pool.connect();
+  voiceSession = new VoiceSession({ fsm: createFSM(), relayPool: pool, auth, mediaDevices: navigator.mediaDevices, createPeerConnection, pttMode: false, onVideoTrack: showVideo });
+  session = voiceSession;
+  voiceSession.addEventListener('peer-path', ({ detail }) => push('path', { peer: detail.peerPubkey, path: detail.path, via: detail.via, why: detail.why }));
+  for (const name of ['peer-closed', 'peer-error', 'media-warning', 'error', 'removed']) {
+    voiceSession.addEventListener(name, ({ detail }) => push(name, { peer: detail.peerPubkey, text: detail.message || detail.reason, stage: detail.stage }));
+  }
+  await voiceSession.connect(room, { displayName: 'witness' });
+  return auth.pubkey;
+};
+
+const voiceState = (pk) => ({
+  framesShown: voiceFrames.get(pk) || 0,
+  audio: voiceSession.forward.status(),
+  video: voiceSession.videoForward.status(),
+  participant: voiceSession.getParticipants().find((p) => p.pubkey === pk) || null,
+});
+
 window.witness = {
+  startVoice,
+  voiceState,
+  camera: (on) => voiceSession.setCamera(on),
   start,
   stream,
   stopStream,

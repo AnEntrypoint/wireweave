@@ -77,7 +77,7 @@ const serve = async (route) => {
 
 const openClient = async (name, host = null) => {
   const { chromium } = await import('playwright');
-  const options = { headless: true, args: ['--no-sandbox', '--disable-features=LocalNetworkAccessChecks'], timeout: 60000 };
+  const options = { headless: true, args: ['--no-sandbox', '--disable-features=LocalNetworkAccessChecks', '--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream', '--autoplay-policy=no-user-gesture-required'], timeout: 60000 };
   if (host) {
     const directory = await mkdtemp(join(tmpdir(), 'ww-chrome-'));
     const wrapper = join(directory, 'chrome.sh');
@@ -358,6 +358,44 @@ const mesh = async () => {
   check(allocations() === 0, 'coturn granted no allocation (saw ' + allocations() + ')');
 };
 
+const voiceForwarded = async () => {
+  createInternet();
+  await startTurn();
+  const relay = await startRelay();
+  const hosts = [createHost('a', 1, 'cone'), createHost('b', 2, 'cone'), createHost('c', 3, 'none')];
+  blockBetween(hosts[0], hosts[1]);
+  const [a, b, c] = await openAll(hosts);
+  const room = 'witness-voice-' + Date.now();
+  const began = Date.now();
+  for (const client of [a, b, c]) client.pubkey = await client.call('startVoice', { relays: [relay], room, iceServers: ICE });
+  await Promise.all([a, b].map((client) => client.call('camera', true)));
+  const via = (from, to) => async () => { const p = await pathOf(from, to); return p.path === 'forwarded' && p.via === c.pubkey; };
+  await until('A and B forwarded through C', 180000, async () => (await via(a, b)()) && (await via(b, a)()));
+  measure({ forwardedMs: Date.now() - began });
+  const state = (at, of) => at.call('voiceState', of.pubkey);
+  const flows = async (label) => {
+    for (const [at, of] of [[a, b], [b, a]]) {
+      const before = await state(at, of);
+      await until(label + ': ' + at.name + ' keeps showing video from ' + of.name, 90000, async () => (await state(at, of)).framesShown >= before.framesShown + 50);
+      check(true, label + ': ' + at.name + ' is shown video from ' + of.name);
+    }
+  };
+  await flows('forwarded');
+  for (const [at, of] of [[a, b], [b, a]]) {
+    const seen = await state(at, of);
+    check(seen.audio.received > 100, at.name + ' received forwarded voice (' + seen.audio.received + ' frames)');
+    check(seen.video.received > 50, at.name + ' received forwarded video (' + seen.video.received + ' frames, ' + seen.video.keysAsked + ' key frames asked)');
+    check(seen.participant?.hasVideo === true, at.name + ' lists ' + of.name + ' as showing video');
+  }
+  await noTurnAtAll([a, b, c]);
+  await c.call('leave');
+  await c.browser.close();
+  c.gone = true;
+  await until('A and B communicate after C left', 420000, both(a, b, 'turn'));
+  await flows('over TURN after C left');
+  for (const client of [a, b]) check((await warningsOf(client)).length > 0, client.name + ' showed the TURN warning after C left');
+};
+
 const publicRelays = async () => {
   const [a, b] = await Promise.all([openClient('A'), openClient('B')]);
   const began = await enterRoom([a, b], PUBLIC_RELAYS, null);
@@ -368,7 +406,7 @@ const publicRelays = async () => {
   for (const client of [a, b]) check((await warningsOf(client)).length === 0, client.name + ' showed no TURN warning');
 };
 
-const SCENARIOS = { cone, symmetric, 'udp-blocked': udpBlocked, forwarded, mesh, public: publicRelays };
+const SCENARIOS = { cone, symmetric, 'udp-blocked': udpBlocked, forwarded, 'voice-forwarded': voiceForwarded, mesh, public: publicRelays };
 
 const dump = async () => {
   for (const client of clients.filter((c) => !c.gone)) {
