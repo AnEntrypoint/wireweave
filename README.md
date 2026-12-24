@@ -4,7 +4,8 @@
 
 serverless nostr + webrtc voice + binary-data SDK. the networking layer for 247420 projects.
 
-- **voice** — perfect-negotiation mesh + SFU election (audio, video, recorded segments).
+- **voice** — full WebRTC mesh (audio, camera, screen, recorded segments).
+- **networking** — direct first, then forwarded by a participant, TURN only as the last fallback.
 - **data** — peer-to-peer binary `RTCDataChannel` over the same nostr signaling. game frames, structured payloads, anything `Uint8Array`-shaped.
 
 site: https://anentrypoint.github.io/wireweave/  
@@ -58,9 +59,31 @@ import {
 
 each also exported via subpath: `wireweave/relay-pool`, `wireweave/voice`, `wireweave/data`, `wireweave/chat`, etc.
 
+## Networking: direct first, forwarding, TURN last
+
+Voice, screen and data share one routing layer ([docs-routing.md](docs-routing.md)). Apps send to a participant and never pick the path.
+
+1. A direct connection, tried by every pair with STUN only and pursued for the whole session.
+2. Through one other participant that reaches both, end-to-end encrypted.
+3. TURN, only when no participant can carry the link and every direct round has failed. The link moves back off TURN by itself.
+
+Nostr carries negotiation only, sealed to the peer. There is no relay-only mode.
+
+Both `DataSession` and `VoiceSession` offer:
+
+- the `peer-path` event, `{ peerPubkey, path, via, why }` with `path` one of `direct`, `forwarded`, `turn`, `none`. Show a large warning for `turn` and log `why`; show `forwarded` quietly.
+- `peerPath(pubkey)`, `peerPaths()`
+- `hosts()`: participants ranked for hosting a host-authoritative game
+- `setForwarding(false)` to stop carrying for others
+- `networkChanged()`: browsers call it themselves; a Node program calls it when its network changes
+
+Wireweave also writes a `console.warn` for every link on TURN, so a command-line program warns without extra code.
+
+The defaults are public STUN servers only. A TURN server is yours to configure: `useTurnServers(parseTurnList(text))` or `setIceServers([...STUN_SERVERS, turn])` on `wireweave/data` and `wireweave/voice`. It stays out of every connection until the direct rounds and forwarding have failed. `directMeasures()` lists what is done to get a direct link and what is impossible on this platform, with the reason.
+
 ## data sessions (binary p2p)
 
-`DataSession` mirrors `VoiceSession`'s perfect-negotiation peer setup but carries **only** an ordered binary `RTCDataChannel` — no media, no mic prompt, no SFU. Use it for game state, file sync, anything `ArrayBuffer`-friendly.
+`DataSession` mirrors `VoiceSession`'s perfect-negotiation peer setup but carries **only** an ordered binary `RTCDataChannel` — no media, no mic prompt. Use it for game state, file sync, anything `ArrayBuffer`-friendly.
 
 ```js
 import { createDataSession, createFSM, NostrAuth, RelayPool } from 'wireweave';
@@ -82,7 +105,7 @@ session.broadcast(new Uint8Array(payload));
 session.send(somePeerPubkey, new Uint8Array(p));
 ```
 
-Options: `dataChannelOptions` (default `{ ordered: true }`), `iceServers` (override the default STUN/TURN list for this session only), and `createPeerConnection` (see below). Construct multiple `DataSession`s in the same page to use distinct rooms / channel configurations.
+Options: `dataChannelOptions` (default `{ ordered: true }`), `iceServers` (override the default STUN list for this session only), and `createPeerConnection` (see below). Construct multiple `DataSession`s in the same page to use distinct rooms / channel configurations.
 
 `setIceServers(list)` / `getIceServers()` (also exported from `wireweave/data` and `wireweave/voice`) override the module-wide default ICE server list for every session created afterward — useful for pointing at your own TURN infrastructure once, instead of passing `iceServers` to each session.
 
@@ -120,7 +143,7 @@ For projects (e.g. multiplayer games) that need three transport flavours:
 
 `namespace` partitions rooms across deployments (e.g. `'spoint-prod'` vs `'spoint-dev'`).
 
-## voice (webrtc mesh + sfu hub election)
+## voice (webrtc full mesh)
 
 ```js
 const voice = ww.ensureVoice({
@@ -141,7 +164,7 @@ voice.toggleDeafen();
 voice.addEventListener('participants', e => console.log(e.detail.list));
 ```
 
-Voice carries every empirically-discovered reliability pattern: perfect negotiation (RFC 8840), ICE restart on disconnect, track-stall detection, SFU hub election (mesh→star at 3+ peers), exponential-backoff reconnect.
+Voice carries perfect negotiation (RFC 8840), ICE restart on disconnect, track-stall detection and exponential-backoff reconnect. Every pair holds its own connection; there is no hub. A pair with no direct connection is carried by another participant: voice as Opus and camera or screen as VP8, both through WebCodecs. The `paths` event and `noPath()` list who cannot be heard. A program with its own media objects passes its voice codec to `setCarryCodec`.
 
 ### voice quality/input settings
 
@@ -166,7 +189,6 @@ const voice = ww.ensureVoice({
 - **`noiseSuppression` / `echoCancellation` / `autoGainControl`** — real [`MediaTrackConstraints`](https://developer.mozilla.org/en-US/docs/Web/API/MediaTrackConstraints) passed straight into the `getUserMedia({ audio: {...} })` call `connect()` makes.
 - **`audioQuality`** — an Opus bitrate ladder tier (`low`/`medium`/`high`/`max`, mapping to 16/32/48/64 kbps) applied via the real `RTCRtpSender.setParameters()` call on every connected peer's audio sender. Live-togglable and re-applies immediately to every open connection: `voice.setAudioQuality('low')`.
 - **`dtx`** — discontinuous transmission (silence suppression), negotiated per the real WebRTC spec via the Opus `a=fmtp` SDP line (`usedtx=1`), not an `RTCRtpEncodingParameters` field (that isn't where DTX lives in the real spec). Applied at every offer/answer/ICE-restart. Live-togglable: `voice.setDtx(false)` (takes effect on the next SDP exchange for already-open peers).
-- **Per-room bandwidth shaping for large rooms** — this module is audio-only (no video sender exists anywhere in it), so real per-layer RTP simulcast (which is video-only in every browser implementation) doesn't apply. The honest, reachable analog is what's already built: SFU hub election (`_sfuElect`/`_sfuRankCandidates`) picks the highest-uplink participant as the hub and fans out audio to everyone via zero-copy `replaceTrack`, so bandwidth concentrates on whoever the room is actually routing through, combined with the per-connection Opus bitrate ladder above.
 
 ## node usage (relay + auth only)
 

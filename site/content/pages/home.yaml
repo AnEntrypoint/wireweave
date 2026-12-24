@@ -18,8 +18,8 @@ features:
     - { name: "peer-to-peer over nostr", desc: "every byte signals through public nostr relays — no backend, no auth server, no rendezvous service to operate.", meta: "serverless" }
     - { name: "every submodule is an EventTarget", desc: "subscribe to any surface with addEventListener — voice, chat, channels, servers, bans, roles, all uniform.", meta: "uniform api" }
     - { name: "perfect-negotiation WebRTC voice", desc: "RFC 8840 perfect negotiation, ICE restart on disconnect, track-stall detection, exponential-backoff reconnect.", meta: "rfc 8840" }
-    - { name: "binary DataSession channels", desc: "ordered binary RTCDataChannel for game frames, file sync, anything ArrayBuffer-shaped — no media, no mic prompt, no SFU.", meta: "p2p binary" }
-    - { name: "capacity-weighted SFU hub election", desc: "mesh up to 3 peers, then deterministic election promotes the highest-capacity peer to SFU star — no central server.", meta: "mesh -> star" }
+    - { name: "binary DataSession channels", desc: "ordered binary RTCDataChannel for game frames, file sync, anything ArrayBuffer-shaped — no media, no mic prompt.", meta: "p2p binary" }
+    - { name: "direct first, TURN last", desc: "every pair pursues a direct link; a participant forwards end-to-end encrypted traffic where there is none; TURN is the last fallback and warns loudly.", meta: "mesh" }
     - { name: "no backend required", desc: "ship a static page. wireweave talks to live public relays and live webrtc peers from the first line.", meta: "flatspace-friendly" }
     - { name: "singleplayer mode", desc: "VoiceSession keyed by location.hash — people on the same URL voice-chat; game state stays in a Worker.", meta: "in-page" }
     - { name: "webrtc host & join mode", desc: "DataSession for game frames + VoiceSession for voice, both signaled through the same nostr relays.", meta: "p2p" }
@@ -47,7 +47,7 @@ api:
   heading: API
   body: "no fake relays. no stubs. wireweave talks to live public nostr relays and live webrtc peers from the first line. the api is EventTarget all the way down. ww exposes: pool, auth, fsm, message, bans, roles, settings, pages, media, channels, servers, chat, voice (lazy via ensureVoice()), and setCurrentChannel()."
   code:
-    - { kind: "cmt", text: "# voice (webrtc mesh + sfu hub election)" }
+    - { kind: "cmt", text: "# voice (webrtc full mesh)" }
     - { kind: "cmd", text: "const voice = ww.ensureVoice({" }
     - { kind: "cmd", text: "  serverId: 'abc:xyz'," }
     - { kind: "cmd", text: "  displayName: 'you'," }
@@ -90,7 +90,7 @@ api:
 modules:
   heading: Modules
   items:
-    - { name: "voice", sub: "perfect negotiation, ice restart, track-stall detection, capacity-weighted hub election.", meta: "rtc + sfu", href: "https://github.com/AnEntrypoint/wireweave/blob/main/src/voice.js" }
+    - { name: "voice", sub: "perfect negotiation, ice restart, track-stall detection, forwarding through participants.", meta: "rtc mesh", href: "https://github.com/AnEntrypoint/wireweave/blob/main/src/voice.js" }
     - { name: "data", sub: "binary p2p RTCDataChannel — ordered, ArrayBuffer-shaped. game frames, file sync, no media, no mic.", meta: "p2p binary", href: "https://github.com/AnEntrypoint/wireweave/blob/main/src/data.js" }
     - { name: "chat", sub: "public channels, replies, reactions. kinds 42 + 7.", meta: "nip-28", href: "https://github.com/AnEntrypoint/wireweave/blob/main/src/chat.js" }
     - { name: "servers", sub: "community events, invite links, owner rename, delete.", meta: "nip-72", href: "https://github.com/AnEntrypoint/wireweave/blob/main/src/servers.js" }
@@ -101,7 +101,7 @@ modules:
     - { name: "media", sub: "nip-98 auth upload to any blossom server. cdn mirror list.", meta: "blossom", href: "https://github.com/AnEntrypoint/wireweave/blob/main/src/media.js" }
     - { name: "auth", sub: "extension first, local nsec fallback, stored in provided storage.", meta: "nip-07 / nsec", href: "https://github.com/AnEntrypoint/wireweave/blob/main/src/auth.js" }
     - { name: "relay-pool", sub: "multi-relay fallback, reconnect, verifyEvent hook, pluggable WebSocket.", meta: "transport", href: "https://github.com/AnEntrypoint/wireweave/blob/main/src/relay-pool.js" }
-    - { name: "fsm", sub: "voice, peer, relay, sfu, camera — every state machine exported.", meta: "no dependencies", href: "https://github.com/AnEntrypoint/wireweave/blob/main/src/fsm.js" }
+    - { name: "fsm", sub: "every state machine exported.", meta: "no dependencies", href: "https://github.com/AnEntrypoint/wireweave/blob/main/src/fsm.js" }
 quickstart:
   heading: Quick start
   lines:
@@ -117,6 +117,6 @@ examples:
   heading: Examples
   items:
     - { name: "DataSession — binary p2p", desc: "ordered RTCDataChannel for game frames and ArrayBuffer payloads, signaled over nostr.", cta: "readme", href: "https://github.com/AnEntrypoint/wireweave#data-sessions-binary-p2p" }
-    - { name: "VoiceSession — ensureVoice()", desc: "perfect-negotiation mesh + capacity-weighted SFU hub election with audio + video tracks.", cta: "readme", href: "https://github.com/AnEntrypoint/wireweave#voice-webrtc-mesh--sfu-hub-election" }
+    - { name: "VoiceSession — ensureVoice()", desc: "perfect-negotiation full mesh with audio + video tracks.", cta: "readme", href: "https://github.com/AnEntrypoint/wireweave#voice-webrtc-full-mesh" }
     - { name: "Node — relay + auth", desc: "RelayPool + NostrAuth in node with the ws package as WebSocketImpl.", cta: "readme", href: "https://github.com/AnEntrypoint/wireweave#node-usage-relay--auth-only" }
     - { name: "3-mode game pattern", desc: "singleplayer (in-page) / webrtc host & join / self-hosted server — same SDK, three transport flavours.", cta: "readme", href: "https://github.com/AnEntrypoint/wireweave#game--3-mode-usage-pattern" }

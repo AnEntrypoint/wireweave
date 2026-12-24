@@ -42,6 +42,9 @@ authenticated. The forwarder cannot read, alter, redirect or reflect it. A copie
 with a stream key each listener was given under its pair key, plus one tag per listener under that pair key, so the
 participant that copies it cannot forge it.
 
+## Camera and screen
+Where a pair is direct, video is an ordinary WebRTC track. Where the path is forwarded, the sender encodes it once as VP8, cuts each frame into datagrams and sends them over the mesh as bulk traffic, so the planner routes it apart from voice. A receiver that loses a frame asks for a key frame, and one is sent at least every two seconds. The carried picture is handed to `onVideoTrack` like any other, and the direct track is handed over again when the pair is direct. It needs VideoEncoder and VideoDecoder.
+
 ## Hosts
 rankHosts orders participants by how few they cannot reach, then worst and mean delay to the rest, for games that
 want to put their host where it serves everyone best.
