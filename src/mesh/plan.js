@@ -37,17 +37,17 @@ export const planRoutes = (nodes, previous = new Map()) => {
   const sent = new Set();
   const routes = new Map();
   const charge = (flow, via) => {
-    const { from, cls, kbps } = flow;
+    const { from, to, cls, kbps } = flow;
     if (via === null) { used[from] += kbps; return; }
     const once = from + ':' + via + ':' + cls;
     if (!sent.has(once)) { sent.add(once); used[from] += kbps; }
-    used[via] += kbps;
+    if (via !== to) used[via] += kbps;
   };
-  const fits = (flow, via, share) => {
-    const { from, cls, kbps } = flow;
-    if (via === null) return used[from] + kbps <= limitOf(nodes[from], share);
+  const fits = (flow, via) => {
+    const { from, to, cls, kbps } = flow;
+    if (via === null) return used[from] + kbps <= limitOf(nodes[from], 1);
     const sender = sent.has(from + ':' + via + ':' + cls) ? 0 : kbps;
-    return used[from] + sender <= limitOf(nodes[from], share) && used[via] + kbps <= limitOf(nodes[via], share);
+    return used[from] + sender <= limitOf(nodes[from], 1) && (via === to || used[via] + kbps <= limitOf(nodes[via], 1));
   };
 
   const flows = [];
@@ -61,28 +61,34 @@ export const planRoutes = (nodes, previous = new Map()) => {
     }
   }
   const demandOf = (id) => flows.reduce((n, f) => n + (f.from === id ? f.kbps : 0), 0);
-  const crowded = new Map(ids.map((id) => [id, demandOf(id) > limitOf(nodes[id], UPLOAD_ENTER)]));
-  const fanCount = (flow, via) => flows.filter((f) => f.from === flow.from && f.cls === flow.cls && f.options.some((o) => o.via === via)).length;
+  const holds = (id) => [...previous.keys()].some((key) => key.startsWith(id + ':'));
+  const hubOf = new Map();
+  for (const id of ids) {
+    if (demandOf(id) <= limitOf(nodes[id], holds(id) ? UPLOAD_LEAVE : UPLOAD_ENTER)) continue;
+    const own = flows.filter((f) => f.from === id);
+    const ranked = ids.filter((hub) => hub !== id && linkBetween(nodes, id, hub) && nodes[hub].forward !== false).map((hub) => {
+      const reached = own.map((f) => (f.to === hub ? pathCost(nodes, id, hub, null, f.cls) : pathCost(nodes, id, f.to, hub, f.cls))).filter((c) => c !== null);
+      const held = [...previous].some(([key, via]) => via === hub && key.startsWith(id + ':'));
+      return { hub, held, reached: reached.length, mean: reached.reduce((a, b) => a + b, 0) / (reached.length || 1) };
+    }).sort((a, b) => b.reached - a.reached || b.held - a.held || a.mean - b.mean || (a.hub < b.hub ? -1 : 1));
+    if (ranked.length && ranked[0].reached > 1) hubOf.set(id, ranked[0].hub);
+  }
 
   flows.sort((a, b) => a.options.length - b.options.length || (a.key < b.key ? -1 : 1));
   for (const flow of flows) {
     const direct = flow.options.find((o) => o.via === null);
     const hops = flow.options.filter((o) => o.via !== null).sort((a, b) => a.cost - b.cost || (a.via < b.via ? -1 : 1));
     const held = previous.get(flow.key);
-    const sharing = (o) => (sent.has(flow.from + ':' + o.via + ':' + flow.cls) ? 1 : 0);
+    const hub = hubOf.get(flow.from);
+    const shared = hub === flow.to && direct ? { via: hub, cost: direct.cost } : hops.find((o) => o.via === hub);
     let pick;
-    if (crowded.get(flow.from) && hops.length) {
-      const ranked = [...hops].sort((a, b) => sharing(b) - sharing(a) || fanCount(flow, b.via) - fanCount(flow, a.via) || a.cost - b.cost || (a.via < b.via ? -1 : 1));
-      pick = ranked.find((o) => fits(flow, o.via, 1)) || (direct && fits(flow, null, 1) ? direct : null);
-    } else if (direct && fits(flow, null, held ? UPLOAD_LEAVE : 1)) {
-      const better = hops.find((o) => fits(flow, o.via, 1));
+    if (hub && shared && fits(flow, hub)) pick = shared;
+    else if (direct && fits(flow, null)) {
+      const better = hops.find((o) => fits(flow, o.via));
       pick = better && better.cost < direct.cost * DETOUR_RATIO - DETOUR_MARGIN ? better : direct;
-    } else {
-      pick = hops.find((o) => fits(flow, o.via, 1)) || null;
-    }
-    const before = held && flow.options.find((o) => o.via === held);
-    if (before && pick && pick.via !== held && fits(flow, held, 1) && !(pick.cost < before.cost * SWITCH_RATIO - SWITCH_MARGIN) && !(pick.via === null && !crowded.get(flow.from) && fits(flow, null, UPLOAD_LEAVE) && pick.cost <= before.cost)) pick = before;
-    if (!pick) pick = direct || hops[0] || null;
+    } else pick = hops.find((o) => fits(flow, o.via)) || direct || hops[0];
+    const before = !hub && held && held !== flow.to && hops.find((o) => o.via === held);
+    if (before && pick && pick.via !== held && fits(flow, held) && !(pick.cost < before.cost * SWITCH_RATIO - SWITCH_MARGIN) && !(pick.via === null && pick.cost <= before.cost)) pick = before;
     if (!pick) continue;
     charge(flow, pick.via);
     if (pick.via !== null) routes.set(flow.key, pick.via);

@@ -121,7 +121,7 @@ export const createMesh = ({ self, room, pairSecret, sign, verify, clock = syste
 
   const routeOf = (pk, cls = 'game', nodes = nodesNow()) => {
     const planned = plan.routes.get(flowKey(self, pk, cls));
-    if (planned && usable(pk, planned, nodes)) return planned;
+    if (planned && planned !== pk && usable(pk, planned, nodes)) return planned;
     return localChoice(pk, cls, nodes);
   };
 
@@ -433,7 +433,8 @@ export const createMesh = ({ self, room, pairSecret, sign, verify, clock = syste
       const seq = (lossySeq += 1);
       const groups = new Map();
       for (const pk of listeners) {
-        const via = peer(pk) ? routeOf(pk, classOf(kind), nodes) : null;
+        const shared = plan.routes.get(flowKey(self, pk, classOf(kind)));
+        const via = !peer(pk) ? null : shared === pk && directOk(peer(pk)) ? pk : routeOf(pk, classOf(kind), nodes);
         if (via) groups.set(via, [...(groups.get(via) || []), pk]);
         else sendLossy(pk, kind, payload, seq, nodes);
       }
@@ -448,6 +449,7 @@ export const createMesh = ({ self, room, pairSecret, sign, verify, clock = syste
     },
     pathOf,
     routeOf: (pk, cls) => (peer(pk) ? routeOf(pk, cls) : null),
+    shared: (pk, cls) => { const via = plan.routes.get(flowKey(self, pk, cls)); return !!via && (via === pk ? directOk(peer(pk)) : via === routeOf(pk, cls)); },
     paths: () => [...peers.keys()].map((pk) => ({ peerPubkey: pk, ...pathOf(pk) })),
     canForwardTo: (pk) => { const nodes = nodesNow(); return Object.keys(nodes).some((via) => via !== self && via !== pk && !!peer(pk) && usable(pk, via, nodes)); },
     hosts: () => rankHosts(nodesNow()),

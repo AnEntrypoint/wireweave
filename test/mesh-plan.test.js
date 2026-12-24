@@ -47,7 +47,7 @@ const uploadUsed = (ids, routes, flows) => {
     const via = routes.get(flowKey(from, to, 'voice')) ?? null;
     if (via === null) { used[from] += 64; continue; }
     if (!once.has(from + via)) { once.add(from + via); used[from] += 64; }
-    used[via] += 64;
+    if (via !== to) used[via] += 64;
   }
   return used;
 };
