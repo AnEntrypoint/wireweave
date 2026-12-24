@@ -35,41 +35,37 @@ test('a box that arrives before its key is held, within bounds', () => {
 });
 
 const session = (me, stay) => {
-  const sent = []; const met = [];
-  const self = Object.assign(Object.create(VoiceSession.prototype), {
-    auth: { pubkey: me, sign: async (t) => ({ ...t, pubkey: me }) }, pool: { publish: (e) => sent.push(e) }, roomId: 'zellousroom', _joinTs: 5, _stay: stay,
-    sfu: {}, peers: new Map(), participants: new Map(), _dbg: () => {}, _reflexiveAddrs: () => [{ addr: '203.0.113.7', port: 4000 }], _maybeConnect: (pk) => met.push(pk),
+  const sent = []; const met = []; const events = [];
+  const self = new VoiceSession({ auth: { pubkey: me, sign: async (t) => ({ ...t, pubkey: me }) }, relayPool: { publish: (e) => sent.push(e) }, xstate: {}, fsm: {}, mediaDevices: {}, portMapper: null });
+  Object.assign(self, {
+    links: { stay, mesh: null, offerFlags: () => ({}), routes: { admits: () => true } }, roomId: 'zellousroom', _joinTs: 5,
+    _dbg: () => {}, _reflexiveAddrs: () => [{ addr: '203.0.113.7', port: 4000 }], _maybeConnect: (pk) => met.push(pk),
+    _emit: (type, detail) => events.push([type, detail]),
   });
-  return { self, sent, met };
+  return { self, sent, met, events };
 };
 
-test('to a peer that showed a stay key nothing readable is sent; to one that showed none, as before and without an address added', async () => {
+test('a signal is sealed to the peer or not sent at all', async () => {
   const { a, B } = pair();
-  const me = person();
-  const { self, sent } = session(me, a);
+  const { self, sent, events } = session(person(), a);
   await self._publishSignal(B, 'offer', { sdp: 'a=ice-pwd:secret candidate 10.1.2.3' });
-  const old = person();
-  await self._publishSignal(old, 'offer', { sdp: 'v=0' });
-  const [shut, open] = sent;
+  await self._publishSignal(person(), 'offer', { sdp: 'v=0' });
+  assert.equal(sent.length, 1);
+  const [shut] = sent;
   assert.ok(!/secret|10\.1\.2\.3|203\.0\.113\.7|offer/.test(shut.content + shut.tags.find((t) => t[0] === 'd')[1]));
-  const { n, ...plain } = JSON.parse(open.content);
-  assert.deepEqual(plain, { type: 'offer', data: { sdp: 'v=0' }, since: 5 });
-  assert.ok(n > 0);
-  assert.ok(open.tags.find((t) => t[0] === 'd')[1].endsWith(':offer:sdp'));
-  for (const e of sent) assert.ok(Number(e.tags.find((t) => t[0] === 'expiration')[1]) > Date.now() / 1000 + 86000);
+  assert.ok(Number(shut.tags.find((t) => t[0] === 'expiration')[1]) > Date.now() / 1000 + 86000);
+  assert.deepEqual(events.map(([type, d]) => [type, d.stage]), [['peer-error', 'seal']]);
 });
 
-test('after a stay key was seen a plain signal under that person is ignored; the sealed one is taken, address included', () => {
+test('a plain signal is refused, from a stranger and from a known peer; the sealed one is taken, address included', () => {
   const { a, b, A, B } = pair();
-  const { self, met } = session(B, b);
-  self.participants.set('nostr-' + A.slice(0, 12), {});
-  const plain = { pubkey: A, created_at: 0, content: JSON.stringify({ type: 'ice', data: [], since: 1 }) };
-  self._handleSignal(plain);
+  const { self, met, events } = session(B, b);
+  const plain = (pubkey) => ({ pubkey, created_at: 0, content: JSON.stringify({ type: 'ice', data: [], since: 1 }) });
+  self._handleSignal(plain(A));
+  self._handleSignal(plain(person()));
   assert.equal(met.length, 0);
+  assert.deepEqual(events.map(([type]) => type), ['signal-refused', 'signal-refused']);
   self._handleSignal({ pubkey: A, created_at: 0, content: JSON.stringify(a.seal(B, { type: 'ice', data: [], since: 1, reflexive: [{ addr: '198.51.100.2', port: 9 }] }, 'ice:1').content) });
   assert.deepEqual(met, [A]);
-  assert.equal(self.sfu.reflexiveByPeer.get(A)[0].addr, '198.51.100.2');
-  b.forget(A);
-  self._handleSignal(plain);
-  assert.deepEqual(met, [A, A]);
+  assert.equal(self._reflexiveByPeer.get(A)[0].addr, '198.51.100.2');
 });

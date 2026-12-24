@@ -1,7 +1,3 @@
-// Voice signals between two keys that live for one stay in a room. The public half travels in the person's signed
-// presence, so nothing more is asked of their signer, and nothing is encrypted with their own key. A peer that showed
-// such a key is never spoken to plain, and nothing plain is taken from it, until it leaves; one that showed none is
-// spoken to as before.
 export const SEALED_VOICE = 'nip44-stay';
 export const VOICE_SIGNAL_TTL_S = 86400;
 const HELD_PER_PEER = 32;
@@ -34,8 +30,6 @@ export const voiceStay = (nostrTools) => {
       if (!peers.has(peer) || event?.pubkey !== peers.get(peer).vk || !nostrTools.verifyEvent(structuredClone(event))) return null;
       try { return JSON.parse(event.content); } catch { return null; }
     },
-    // The box, and the end of the signal's address, which says nothing about its kind: the same slot of the same pair
-    // replaces itself.
     seal(peer, message, name) {
       const entry = peers.get(peer);
       if (!entry) return null;
@@ -51,7 +45,6 @@ export const voiceStay = (nostrTools) => {
       if (!entry || content?.v !== 1 || typeof content.box !== 'string') return null;
       try { return JSON.parse(nostrTools.nip44.v2.decrypt(content.box, keyFor(entry))); } catch { return null; }
     },
-    // A box can arrive ahead of the presence that carries the key it was made with.
     hold(peer, event, at = Date.now()) {
       for (const [p, list] of held) if (!list.some((h) => Date.now() - h.at < HELD_MS)) held.delete(p);
       let list = held.get(peer);

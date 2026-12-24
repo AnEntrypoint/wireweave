@@ -16,10 +16,6 @@ export const buildQualityContent = (policy, now = Date.now()) => JSON.stringify(
 
 export const mayChangeQuality = (roles, serverId, pubkey) => !!roles && roleRank(roles.getRole(serverId, pubkey)) >= 3;
 
-export const resolveHubConfig = (settings, policy) => policy
-  ? { bitrateKbps: policy.bitrateKbps, stereo: policy.stereo, fec: policy.fec, source: 'admin' }
-  : { bitrateKbps: settings.hubBitrateKbps, stereo: settings.hubStereo, fec: settings.hubFec, source: 'hub' };
-
 export const mungeRemoteOpus = (sdp, cfg) => {
   if (!sdp || !cfg) return sdp;
   const lines = sdp.split('\r\n');

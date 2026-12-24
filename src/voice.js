@@ -1,47 +1,36 @@
 import { replaceableTs, replaceableLead } from './dtag.js';
 import { readLinkStats } from './voice-stats.js';
-import { qualityDtag, normalizeQuality, buildQualityContent, mayChangeQuality, resolveHubConfig, mungeRemoteOpus } from './voice-quality.js';
-import { BY_KEY, voiceDefaults, clampSetting, opusFmtp, RENEGOTIATE_KEYS, HUB_KEYS, VIDEO_WANTS } from './voice-settings.js';
+import { qualityDtag, normalizeQuality, buildQualityContent, mayChangeQuality, mungeRemoteOpus } from './voice-quality.js';
+import { BY_KEY, voiceDefaults, clampSetting, opusFmtp, RENEGOTIATE_KEYS, VIDEO_WANTS } from './voice-settings.js';
 import { CAMERA_KEYS, SCREEN_KEYS, VIDEO_SENDER_KEYS, cameraConstraints, screenConstraints, applyPeerVideo, applyAllVideo, constrainLiveVideo, replaceCamera } from './voice-video.js';
 import { buildClipBus, disposeClipBus, outStream, playClip, clipReadiness, replaceMic } from './voice-clips.js';
 import * as machine from './machine.js';
 import { actorFor } from './machine.js';
 import { createStreamTap } from './vad/stream-tap.js';
 import { deriveRoomId } from './voice-room-id.js';
-import { SEALED_VOICE, VOICE_SIGNAL_TTL_S, voiceStay } from './voice-seal.js';
+import { SEALED_VOICE, VOICE_SIGNAL_TTL_S } from './voice-seal.js';
+import { STUN_SERVERS, ROUND_MS } from './direct.js';
+import { createLinkage, KIND } from './linkage.js';
+import { DEFAULT_KBPS } from './mesh/plan.js';
 import { restartsIce } from './restart-ice.js';
 import { createLinkOutcomes, allLinkOutcomes } from './link-outcomes.js';
-import { createCarry, CARRY_CHANNEL, CARRY_CHANNEL_OPTIONS } from './voice-carry.js';
+import { createVoiceForward } from './voice-forward.js';
 import { createPaths } from './voice-paths.js';
 import { predictPorts } from './port-predict.js';
 import { ufragOf, candidateFits, heldFor, offerOrder } from './voice-negotiation.js';
 import { SPEAKER_ACTIVE_RMS, frameRms, isActive, stepSpeaking, meterLevel } from './voice-activity.js';
 import { DC_CHUNK_MAX, encodeJson, encodeBytes, decodeFrame, beginSegment, addSegmentPart, finishSegment } from './voice-segment-frames.js';
-import { PEER_STALE_MS, buildLiveSet, ownClaim, pickHub, hubContradicted, reelectDelayMs, holdsDisconnectedHub } from './hub-election.js';
 import { presenceMark, outOfOrder } from './presence-order.js';
-import { STABLE_HUB_BAN_MS, STALL_GAP_MS, STALL_GRACE_MS, linkOf, noteHeartbeat, noteTransport, transportBytes, silenceMs, thresholdMs, linkAlive } from './hub-liveness.js';
+import { NO_WEBRTC, webrtcMissing } from './webrtc-available.js';
 
-
-const DEFAULT_ICE_SERVERS = [
-  { urls: 'stun:stun.l.google.com:19302' },
-  { urls: 'stun:stun1.l.google.com:19302' },
-  { urls: 'stun:stun.cloudflare.com:3478' },
-  { urls: 'stun:global.stun.twilio.com:3478' }
-];
-let ICE_SERVERS = DEFAULT_ICE_SERVERS;
+let ICE_SERVERS = STUN_SERVERS;
 export const setIceServers = (list) => { if (Array.isArray(list) && list.length) ICE_SERVERS = list; };
 export const getIceServers = () => ICE_SERVERS.slice();
-const isTurnUrl = (u) => typeof u === 'string' && (u.startsWith('turn:') || u.startsWith('turns:'));
-const relayServers = () => ICE_SERVERS.flatMap((s) => { const urls = (Array.isArray(s.urls) ? s.urls : [s.urls]).filter(isTurnUrl); return urls.length ? [{ ...s, urls }] : []; });
-const RELAY_ONLY_NEEDS_SERVER = 'Relay-only calls need a relay server. Add one in Voice & Audio settings, or turn relay-only calls off.';
 
 const PRESENCE_LIVE_MS = 30000;
 const HUB_DISCONNECT_MS = 3000;
 const SPEAKING_PRESENCE_MS = 1500;
 const PRESENCE_LEAD_S = 2;
-const HUB_ROUTE_TIMEOUT_MS = 10000;
-const HUB_PING_MS = 1000;
-const HUB_WATCH_MS = 500;
 const OFFER_RETRY_MS = 2500;
 const GATHER_STALL_MS = 3000;
 const GATHER_RESTART_GAP_MS = 30000;
@@ -52,7 +41,9 @@ const HEARTBEAT = 5000;
 const STALL_CHECK = 5000;
 const DISCONNECT_GRACE = 8000;
 
-const CONNECT_TIMEOUT = 8000;
+const CONNECT_TIMEOUT = ROUND_MS;
+const PEER_STALE_MS = 15000;
+const STATS_POLL_MS = 2500;
 const ANSWER_TIMEOUT = 30000;
 const CANDIDATE_BATCH_MS = 150;
 const OUTBOUND_START_WAIT_MS = 120;
@@ -72,7 +63,6 @@ const OPUS_BITRATE_LADDER = {
 const DEFAULT_AUDIO_QUALITY = 'high';
 
 const defaultCreatePeerConnection = (config) => new RTCPeerConnection(config);
-import { NO_WEBRTC, webrtcMissing } from './webrtc-available.js';
 
 export class VoiceSession extends EventTarget {
   constructor({
@@ -80,15 +70,24 @@ export class VoiceSession extends EventTarget {
     onAudioTrack = null, onVideoTrack = null, createPeerConnection = defaultCreatePeerConnection,
     pttMode = true, micSensitivity = SPEAKER_ACTIVE_RMS, noiseSuppression = true,
     echoCancellation = true, autoGainControl = true, audioQuality = DEFAULT_AUDIO_QUALITY, dtx = false, fec = true, audioSettings = null,
-    forceRelay = false, createClipVad = null, stableRelay = false, bridge = false
+    createClipVad = null, bridge = false, forward = true, portMapper, capacity
   }) {
     super();
     if (!fsm || !relayPool || !auth || !mediaDevices) throw new Error('VoiceSession: missing deps');
     this.fsm = fsm; this.xstate = xstate; this.pool = relayPool; this.auth = auth; this.md = mediaDevices; this.bans = bans; this.channelIdOf = channelIdOf;
     this.serverId = serverId;
     this.outcomes = createLinkOutcomes({ also: allLinkOutcomes });
-    this.carry = createCarry(this);
+    this.forward = createVoiceForward(this);
     this.paths = createPaths(this);
+    this.links = createLinkage({
+      auth, forward, portMapper, capacity, demand: { voice: DEFAULT_KBPS.voice },
+      servers: () => ICE_SERVERS,
+      connections: () => [...this.peers],
+      onMessage: (from, kind, payload) => this._onMeshMessage(from, kind, payload),
+      onPath: (path) => this._onPath(path),
+      onNetworkChange: () => this.networkChanged(),
+      onRestartDue: (pk) => this._restartDirect(pk)
+    });
     this.onAudioTrack = onAudioTrack; this.onVideoTrack = onVideoTrack;
     this.createPeerConnection = createPeerConnection;
     this.actor = null;
@@ -100,9 +99,9 @@ export class VoiceSession extends EventTarget {
     this.serverMuted = false; this.serverDeafened = false; this._movedAt = 0; this._kickSeen = 0;
     this._presenceOrder = new Map();
     this._early = heldFor();
-    this._orphans = heldFor();
     this._offers = offerOrder();
-    this.sfu = { mode: 'mesh', hub: null, hubLostAt: null, electionTimer: null, statsInterval: null, actor: null, seen: new Map(), suspect: new Map(), pubkeyByShortId: new Map(), routeTimer: null, routeFor: null, myClass: undefined };
+    this.seen = new Map(); this.pubkeyByShortId = new Map(); this._reflexiveByPeer = new Map(); this._inboxes = new Map();
+    this.pollTimer = null;
     this.retrySchedule = {};
     this._epoch = 0;
 
@@ -123,8 +122,6 @@ export class VoiceSession extends EventTarget {
     this.audioSettings.dtx = this.dtx; this.audioSettings.fec = this.fec;
     if (audioSettings) this.setAudioSettings(audioSettings);
 
-    this.forceRelay = !!forceRelay;
-    this.stableRelay = !!stableRelay;
     this.bridge = !!bridge;
 
     this.roles = null; this._roomPolicy = null; this._qualityAt = 0;
@@ -137,29 +134,7 @@ export class VoiceSession extends EventTarget {
 
   linkOutcomes() { return this.outcomes.snapshot(); }
 
-  setCarry(on) {
-    const now = this.carry.set(on);
-    if (this.roomId) this._publishPresence('heartbeat').catch(() => {});
-    return now;
-  }
-
-  setCarryCodec(codec) {
-    this.carry.useCodec(codec);
-    if (this.roomId) this._publishPresence('heartbeat').catch(() => {});
-  }
-
-  noPath() { return this.paths.list(); }
-
   _outTrack() { return outStream(this)?.getAudioTracks()[0] || null; }
-
-  setForceRelay(on) {
-    const was = this.forceRelay;
-    this.forceRelay = !!on;
-    if (this.forceRelay === was) return;
-    if (this.forceRelay) this._lastReflexive = null;
-    if (this.roomId) this._emit('media-warning', { message: 'Leave the call and join again for the relay-only choice to apply to everyone in it.' });
-    else if (this.forceRelay && !relayServers().length) this._emit('media-warning', { message: RELAY_ONLY_NEEDS_SERVER });
-  }
 
   setMicSensitivity(rms) {
     if (typeof rms !== 'number' || !(rms > 0)) return;
@@ -209,7 +184,6 @@ export class VoiceSession extends EventTarget {
     this.dtx = next.dtx; this.fec = next.fec;
     this.echoCancellation = next.echoCancellation; this.noiseSuppression = next.noiseSuppression === 'browser'; this.autoGainControl = next.autoGain;
     if (changed.has('noiseSuppression') && this._clipBus) this._applyDenoiser();
-    if (HUB_KEYS.some((k) => changed.has(k))) this._hubQualityChanged();
     if (!changed.size) return [];
     if (changed.has('bitrateKbps') || changed.has('jitterBufferMs')) for (const [, peer] of this.peers) if (peer.pc) this._applyAudioHints(peer.pc);
     if (changed.has('jitterBufferMs')) this._applyPlayoutAll();
@@ -218,7 +192,7 @@ export class VoiceSession extends EventTarget {
     if (changed.has('inputLimiter') && this._clipBus) this._clipBus.setMicLimiter(next.inputLimiter);
     if ((this.screenSharing ? SCREEN_KEYS : CAMERA_KEYS).some((k) => changed.has(k))) constrainLiveVideo(this);
     if (VIDEO_SENDER_KEYS.some((k) => changed.has(k))) { this._codecWarned = null; applyAllVideo(this); }
-    if (changed.has('incomingVideo')) for (const peer of this.peers.values()) this._sendVideoWant(peer);
+    if (changed.has('incomingVideo')) for (const pk of this.peers.keys()) this._sendVideoWant(pk);
     if ([...changed].some((k) => RENEGOTIATE_KEYS.includes(k) && BY_KEY[k].apply === 'renegotiate')) for (const [pk, peer] of this.peers) if (peer.pc) this._renegotiate(pk, peer);
     this._emit('audio-settings', { changed: [...changed], settings: next });
     return [...changed];
@@ -239,29 +213,18 @@ export class VoiceSession extends EventTarget {
 
   sharingSound() { return !!this._shareTrack && this._shareTrack.readyState === 'live'; }
 
-  _sendVideoWant(peer) { this._dcSendJSON(peer, { type: 'video-want', q: this.audioSettings.incomingVideo }); }
+  _sendVideoWant(pk) { this._sendJSON(pk, { type: 'video-want', q: this.audioSettings.incomingVideo }); }
 
-  _isHub() { return !!this.sfu.hub && this.sfu.hub === this.auth.pubkey; }
-
-  _hubConfig() { return resolveHubConfig(this.audioSettings, this._roomPolicy || null); }
-
-  _isOwnSenderTrack(t) {
-    if (!t) return false;
-    return (this._clipBus && this._clipBus.track === t) || (this.localStream && this.localStream.getAudioTracks().includes(t)) || this._localListenTrack === t;
-  }
-
-  _mungeRemote(desc) {
-    if (!this._isHub() || !desc || !desc.sdp) return desc;
-    return { type: desc.type, sdp: mungeRemoteOpus(desc.sdp, this._hubConfig()) };
+  _remoteDescription(from, desc) {
+    const allowed = this.links.routes.description(from, desc);
+    if (!this._roomPolicy || !allowed?.sdp) return allowed;
+    return { type: allowed.type, sdp: mungeRemoteOpus(allowed.sdp, this._roomPolicy) };
   }
 
   roomQuality() {
     const own = this.audioSettings.bitrateKbps;
-    if (!this.sfu.hub) return { mode: 'direct', ownKbps: own, hub: null, effectiveKbps: own, policy: this._roomPolicy || null };
-    const self = this._isHub();
-    const cfg = self ? this._hubConfig() : ((this.sfu.seen.get(this.sfu.hub) || {}).quality || null);
-    const name = self ? this.displayName : ((this.participants.get('nostr-' + this.sfu.hub.slice(0, 12)) || {}).identity || this.sfu.hub.slice(0, 8));
-    return { mode: 'hub', hub: this.sfu.hub, self, name, bitrateKbps: cfg ? cfg.bitrateKbps : null, stereo: cfg ? cfg.stereo : null, fec: cfg ? cfg.fec : null, source: cfg ? cfg.source : null, ownKbps: own, effectiveKbps: cfg ? Math.min(own, cfg.bitrateKbps) : own, policy: this._roomPolicy || null };
+    const policy = this._roomPolicy || null;
+    return { ownKbps: own, effectiveKbps: policy ? Math.min(own, policy.bitrateKbps) : own, policy };
   }
 
   _noteRoomQuality() {
@@ -271,12 +234,8 @@ export class VoiceSession extends EventTarget {
     this._emit('room-quality', this.roomQuality());
   }
 
-  _hubQualityChanged() {
-    for (const [, peer] of this.peers) if (peer.pc) this._applyAudioHints(peer.pc);
-    if (this._isHub()) {
-      for (const [pk, peer] of this.peers) if (peer.pc) this._renegotiate(pk, peer);
-      this._publishPresence('heartbeat').catch(() => {});
-    }
+  _qualityChanged() {
+    for (const [pk, peer] of this.peers) if (peer.pc) { this._applyAudioHints(peer.pc); this._renegotiate(pk, peer); }
     this._noteRoomQuality();
   }
 
@@ -291,7 +250,7 @@ export class VoiceSession extends EventTarget {
     let data; try { data = JSON.parse(event.content); } catch { return; }
     this._qualityAt = event.created_at;
     this._roomPolicy = normalizeQuality(data);
-    this._hubQualityChanged();
+    this._qualityChanged();
   }
 
   async publishRoomQuality(policy) {
@@ -355,7 +314,6 @@ export class VoiceSession extends EventTarget {
 
   async connect(channelName, { displayName = 'Guest' } = {}) {
     if (!this._may(this.auth.pubkey, 'voice-join', channelName)) { this._emit('removed', { reason: 'permission' }); return; }
-    if (this.forceRelay && !relayServers().length) { this._emit('removed', { reason: 'relay-server', message: RELAY_ONLY_NEEDS_SERVER }); return; }
     if (this.createPeerConnection === defaultCreatePeerConnection && webrtcMissing()) { this._emit('removed', { reason: 'no-webrtc', message: NO_WEBRTC }); return; }
     if (!this.actor) this._initActor();
     if (!this.actor.getSnapshot().can({ type: 'connect' })) await this.disconnect();
@@ -396,25 +354,28 @@ export class VoiceSession extends EventTarget {
       }
       buildClipBus(this);
       this.actor.send({ type: 'connected' });
-      this._stay?.close();
-      this._stay = voiceStay(this.auth.NT);
-      this._subscribeSignals();
+      this.links.open(roomId);
+      if (!this.links.stay) throw new Error('signals cannot be encrypted here, so no connection can be set up');
+      this.seen.clear(); this.pubkeyByShortId.clear(); this._reflexiveByPeer.clear(); this._inboxes.clear();
       this._presenceOrder.clear();
-      this._early.clear(); this._orphans.clear(); this._offers.clear();
+      this._early.clear(); this._offers.clear();
+      this._subscribeSignals();
       this._subscribePresence();
       this._subscribeQuality();
       this._joinTs = Date.now();
-      this._hubConfirmed = false;
       await this._publishPresence('join');
       if (epoch !== this._epoch) return;
       this._startHeartbeat();
-      this._sfuStart();
+      this.forward.start();
+      this.pollTimer = setInterval(() => { this._poll().catch(() => {}); }, STATS_POLL_MS);
+      this.pollTimer?.unref?.();
       this._subscribeBanEnforcement();
       this._emit('connected', { roomId: this.roomId, channelName });
       this._enforceBans();
     } catch (e) {
       if (epoch !== this._epoch) return;
       this._releaseLocalMedia();
+      this.links.close();
       const snap = () => this.actor.getSnapshot();
       if (snap().can({ type: 'fail' })) this.actor.send({ type: 'fail' });
       else if (snap().can({ type: 'disconnect' })) { this.actor.send({ type: 'disconnect' }); if (snap().can({ type: 'done' })) this.actor.send({ type: 'done' }); }
@@ -430,10 +391,11 @@ export class VoiceSession extends EventTarget {
     this.actor.send({ type: 'disconnect' });
     try { await this._publishPresence('leave'); } catch {}
     this._stopHeartbeat();
-    this._sfuStop();
+    if (this.pollTimer) { clearInterval(this.pollTimer); this.pollTimer = null; }
+    this.forward.stop();
+    this.paths.stop();
     for (const pk of Array.from(this.peers.keys())) this._closePeer(pk);
     this.peers.clear();
-    for (const pk of Array.from(this.relayed.keys())) this._dropRelayed(pk);
     for (const pk of Object.keys(this.retrySchedule)) this._cancelReconnect(pk);
     if (this._activityTimer) { clearInterval(this._activityTimer); this._activityTimer = null; }
     if (this._activeAnalyzers) { for (const k of Array.from(this._activeAnalyzers.keys())) this._detachAnalyzer(k); }
@@ -449,7 +411,9 @@ export class VoiceSession extends EventTarget {
     this._roomPolicy = null; this._qualityAt = 0; this._lastRoomQuality = null;
     this._unsubscribeBanEnforcement();
     this.participants.clear();
-    this._stay?.close(); this._stay = null;
+    this.links.close();
+    this.seen.clear(); this.pubkeyByShortId.clear(); this._reflexiveByPeer.clear(); this._inboxes.clear();
+    this._lastReflexive = null;
     this.roomId = ''; this.channelName = '';
     this.muted = false; this.deafened = false;
     this.serverMuted = false; this.serverDeafened = false; this.livePlaybackOpen = true;
@@ -517,13 +481,13 @@ export class VoiceSession extends EventTarget {
   _setLocalVideo(on) {
     const screen = !!on && this.screenSharing;
     const local = this.participants.get('local'); if (local) { local.hasVideo = on; local.screen = screen; }
-    for (const peer of this.peers.values()) this._dcSendJSON(peer, { type: 'video', on: !!on, screen });
+    for (const pk of this._reachable()) this._sendJSON(pk, { type: 'video', on: !!on, screen });
     this._emit('local-video', { stream: on ? this.cameraStream : null });
     this._emit('participants', { list: this.getParticipants() });
   }
 
   _detachCamera(peer, peerPubkey) {
-    const tr = peer.pc?.getTransceivers().find(t => t.receiver.track.kind === 'video' && t.sender.track && !peer.relayTxs?.has(t));
+    const tr = peer.pc?.getTransceivers().find(t => t.receiver.track.kind === 'video' && t.sender.track);
     if (!tr) return;
     tr.sender.replaceTrack(null).catch(() => {});
     tr.direction = 'recvonly';
@@ -533,7 +497,7 @@ export class VoiceSession extends EventTarget {
   _attachCamera(peer, peerPubkey) {
     const pc = peer.pc; if (!pc || !this.cameraStream) return;
     const track = this.cameraStream.getVideoTracks()[0];
-    const tr = pc.getTransceivers().find(t => t.receiver.track.kind === 'video' && !t.stopped && !peer.relayTxs?.has(t));
+    const tr = pc.getTransceivers().find(t => t.receiver.track.kind === 'video' && !t.stopped);
     if (tr) { tr.direction = 'sendrecv'; tr.sender.replaceTrack(track).catch(() => {}); }
     else pc.addTrack(track, this.cameraStream);
     this._renegotiate(peerPubkey, peer);
@@ -653,7 +617,7 @@ export class VoiceSession extends EventTarget {
 
   anyRemoteSpeaking() {
     if (!this._activeAnalyzers) return false;
-    for (const [k, a] of this._activeAnalyzers) if (k !== 'local' && a.speaking && !this.sfu.seen.get(k)?.bridge) return true;
+    for (const [k, a] of this._activeAnalyzers) if (k !== 'local' && a.speaking && !this.seen.get(k)?.bridge) return true;
     return false;
   }
 
@@ -761,78 +725,100 @@ export class VoiceSession extends EventTarget {
 
   _wireDataChannel(dc, peer, peerPubkey) {
     dc.binaryType = 'arraybuffer';
-    peer._dcInbox = new Map();
-    dc.onmessage = (e) => this._dcOnMessage(e.data, peer, peerPubkey);
-    dc.onopen = () => { if (this.audioSettings.incomingVideo !== 'auto') this._sendVideoWant(peer); this._sendVideoState(peer, peerPubkey); this._emit('dc-open', { peerPubkey }); };
+    dc.onmessage = (e) => this._dcOnMessage(e.data, peerPubkey);
+    dc.onopen = () => { if (this.audioSettings.incomingVideo !== 'auto') this._sendVideoWant(peerPubkey); this._sendVideoState(peerPubkey); this._emit('dc-open', { peerPubkey }); };
     dc.onclose = () => this._emit('dc-close', { peerPubkey });
   }
 
-  _sendVideoState(peer, peerPubkey) {
-    if (this.cameraStream) {
-      const track = this.cameraStream.getVideoTracks()[0];
-      if (peer.pc && !peer.pc.getSenders().some((s) => s.track === track)) this._attachCamera(peer, peerPubkey);
-      this._dcSendJSON(peer, { type: 'video', on: true, screen: this.screenSharing });
-    }
-    if (this.sfu.hub !== this.auth.pubkey) return;
-    for (const [pk, other] of this.peers) if (pk !== peerPubkey && other.videoOn) this._dcSendJSON(peer, { type: 'video', on: true, screen: !!other.videoScreen, src: pk });
+  _sendVideoState(pk) {
+    if (!this.cameraStream) return;
+    const peer = this.peers.get(pk);
+    const track = this.cameraStream.getVideoTracks()[0];
+    if (peer?.pc && !this._forwarded(pk) && !peer.pc.getSenders().some((s) => s.track === track)) this._attachCamera(peer, pk);
+    this._sendJSON(pk, { type: 'video', on: true, screen: this.screenSharing });
   }
 
-  _dcSendJSON(peer, obj) {
-    if (!peer.dc || peer.dc.readyState !== 'open') return false;
-    try { peer.dc.send(encodeJson(obj)); return true; } catch { return false; }
-  }
-  _dcSendBytes(peer, segId, idx, total, bytes) {
-    if (!peer.dc || peer.dc.readyState !== 'open') return false;
-    try { peer.dc.send(encodeBytes(segId, idx, total, bytes)); return true; } catch { return false; }
+  _forwarded(pk) { return this.links.mesh?.pathOf(pk).path === 'forwarded'; }
+
+  _reachable() {
+    const keys = new Set(this.peers.keys());
+    for (const pk of this.pubkeyByShortId.values()) if (this._forwarded(pk)) keys.add(pk);
+    return keys;
   }
 
-  async _broadcastSegment(seg, exceptPk = null) {
-    const open = [];
-    for (const [pk, peer] of this.peers) if (pk !== exceptPk && peer.dc?.readyState === 'open') open.push([pk, peer]);
+  _sendFrame(pk, frame) {
+    if (this._forwarded(pk)) return !!this.links.mesh.send(pk, KIND.CONTROL, typeof frame === 'string' ? new TextEncoder().encode(frame) : new Uint8Array(frame));
+    const dc = this.peers.get(pk)?.dc;
+    if (!dc || dc.readyState !== 'open') return false;
+    try { dc.send(frame); return true; } catch { return false; }
+  }
+
+  _sendJSON(pk, obj) { return this._sendFrame(pk, encodeJson(obj)); }
+
+  async _broadcastSegment(seg) {
+    const open = [...this._reachable()].filter((pk) => this._forwarded(pk) || this.peers.get(pk)?.dc?.readyState === 'open');
     if (!open.length) return;
     const meta = { type: 'seg-meta', segId: seg.id, from: seg.from, name: seg.name, mime: seg.mime, ts: seg.ts, dur: seg.dur, seq: seg.seq, muteMs: seg.muteMs, unmuteMs: seg.unmuteMs, total: Math.ceil(seg.bytes.length / DC_CHUNK_MAX), bytes: seg.bytes.length };
-    for (const [, peer] of open) this._dcSendJSON(peer, meta);
+    for (const pk of open) this._sendJSON(pk, meta);
     let idx = 0;
     for (let off = 0; off < seg.bytes.length; off += DC_CHUNK_MAX, idx++) {
-      const slice = seg.bytes.subarray(off, Math.min(off + DC_CHUNK_MAX, seg.bytes.length));
-      for (const [, peer] of open) this._dcSendBytes(peer, seg.id, idx, meta.total, slice);
+      const frame = encodeBytes(seg.id, idx, meta.total, seg.bytes.subarray(off, Math.min(off + DC_CHUNK_MAX, seg.bytes.length)));
+      for (const pk of open) this._sendFrame(pk, frame);
     }
-    for (const [, peer] of open) this._dcSendJSON(peer, { type: 'seg-end', segId: seg.id });
+    for (const pk of open) this._sendJSON(pk, { type: 'seg-end', segId: seg.id });
   }
 
-  _dcOnMessage(data, peer, peerPubkey) {
+  _dcOnMessage(data, peerPubkey, forwarded = false) {
     const frame = decodeFrame(data);
     if (!frame) return;
-    if (frame.kind === 'json') {
-      const obj = frame.obj;
-      if (obj.type === 'hb') {
-        noteHeartbeat(linkOf(peer), Date.now(), Date.now() >= (this.sfu.calmAt || 0));
-        if (obj.relays) for (const [streamId, src] of Object.entries(obj.relays)) if (!peer.relayMap?.has(streamId)) this._noteRelay(peer, peerPubkey, streamId, src);
-      }
-      else if (obj.type === 'video-want') { if (VIDEO_WANTS.includes(obj.q)) { peer.videoWant = obj.q; applyPeerVideo(this, peer); } }
-      else if (obj.type === 'video') {
-        const source = obj.src && this.sfu.hub === peerPubkey ? obj.src : peerPubkey;
-        if (source === peerPubkey) { peer.videoOn = !!obj.on; peer.videoScreen = !!obj.screen; }
-        this._setRemoteVideo(source, !!obj.on, !!obj.screen);
-        if (source === peerPubkey && this.sfu.hub === this.auth.pubkey) {
-          for (const [pk, other] of this.peers) if (pk !== peerPubkey) this._dcSendJSON(other, { type: 'video', on: !!obj.on, screen: !!obj.screen, src: peerPubkey });
-          this._sfuRelayAll();
-        }
-      }
-      else if (obj.type === 'seg-meta') {
-        beginSegment(peer._dcInbox, obj);
-      } else if (obj.type === 'seg-end') {
-        const done = finishSegment(peer._dcInbox, obj.segId); if (!done) return;
-        const inbox = done;
-        const buf = done.bytes;
-        const segment = { id: inbox.meta.segId, from: inbox.meta.from || peerPubkey, name: inbox.meta.name, mime: inbox.meta.mime, ts: inbox.meta.ts, dur: inbox.meta.dur, seq: inbox.meta.seq, muteMs: inbox.meta.muteMs ?? null, unmuteMs: inbox.meta.unmuteMs ?? null, bytes: buf };
-        this._emit('segment-received', { kind: 'inbound', from: segment.from, segment });
-        if (this.sfu.hub === this.auth.pubkey && segment.from === peerPubkey) this._broadcastSegment(segment, peerPubkey);
-      }
-      return;
+    let inbox = this._inboxes.get(peerPubkey);
+    if (!inbox) this._inboxes.set(peerPubkey, inbox = new Map());
+    if (frame.kind !== 'json') { addSegmentPart(inbox, frame.segId, frame.idx, frame.payload); return; }
+    const obj = frame.obj;
+    const peer = this.peers.get(peerPubkey);
+    if (obj.type === 'video-want') { if (peer && VIDEO_WANTS.includes(obj.q)) { peer.videoWant = obj.q; applyPeerVideo(this, peer); } }
+    else if (obj.type === 'video') {
+      const on = !!obj.on && !forwarded;
+      if (peer) { peer.videoOn = on; peer.videoScreen = !!obj.screen; }
+      this._setRemoteVideo(peerPubkey, on, !!obj.screen);
+    } else if (obj.type === 'seg-meta') {
+      beginSegment(inbox, obj);
+    } else if (obj.type === 'seg-end') {
+      const done = finishSegment(inbox, obj.segId); if (!done) return;
+      const segment = { id: done.meta.segId, from: peerPubkey, name: done.meta.name, mime: done.meta.mime, ts: done.meta.ts, dur: done.meta.dur, seq: done.meta.seq, muteMs: done.meta.muteMs ?? null, unmuteMs: done.meta.unmuteMs ?? null, bytes: done.bytes };
+      this._emit('segment-received', { kind: 'inbound', from: segment.from, segment });
     }
+  }
 
-    addSegmentPart(peer._dcInbox, frame.segId, frame.idx, frame.payload);
+  _onMeshMessage(from, kind, payload) {
+    if (kind === KIND.VOICE) this.forward.receive(from, payload);
+    else if (kind === KIND.CONTROL && this._admits(from)) this._dcOnMessage(payload[3] === 0x4a ? new TextDecoder().decode(payload) : payload.slice().buffer, from, true);
+  }
+
+  _onPath(path) {
+    this._emit('peer-path', path);
+    const pk = path.peerPubkey;
+    if (path.path === 'forwarded') { this._setRemoteVideo(pk, false); this._setConnectionQuality(pk, 'fair'); }
+    else if (path.path === 'none' && this.peers.get(pk)?.pc?.connectionState !== 'connected') this._setConnectionQuality(pk, 'poor');
+    else if (path.path === 'direct' && this.peers.get(pk)?.dc?.readyState === 'open') this._sendVideoState(pk);
+    this.forward.sync();
+  }
+
+  peerPath(peerPubkey) { return this.links.pathOf(peerPubkey); }
+  peerPaths() { return this.links.paths(); }
+  hosts() { return this.links.hosts(); }
+
+  setForwarding(on) { return this.links.setForwarding(on); }
+
+  setCarryCodec(codec) {
+    this.forward.useCodec(codec);
+    if (this.roomId) this._publishPresence('heartbeat').catch(() => {});
+  }
+
+  noPath() { return this.paths.list(); }
+
+  networkChanged() {
+    for (const pk of [...this.peers.keys()]) { this.links.routes.connected(pk); this._restartDirect(pk); }
   }
 
   toggleDeafen() {
@@ -842,7 +828,8 @@ export class VoiceSession extends EventTarget {
   }
 
   _applyPlaybackMute() {
-    for (const [pk, peer] of [...this.peers, ...this.relayed]) if (peer.audioEl) peer.audioEl.muted = this.peerSilenced(pk);
+    for (const [pk, entry] of this.relayed) if (entry.audioEl) entry.audioEl.muted = this.peerSilenced(pk);
+    for (const [pk, peer] of this.peers) if (peer.audioEl && peer.audioEl !== this.relayed.get(pk)?.audioEl) peer.audioEl.muted = this.peerSilenced(pk) || this.relayed.has(pk);
     this._emit('playback', {});
   }
 
@@ -885,13 +872,13 @@ export class VoiceSession extends EventTarget {
 
   clipsPlaying() { return this._clipBus ? this._clipBus.playing : 0; }
 
-  getRemoteStream(peerPubkey) { return this.peers.get(peerPubkey)?.remoteStream || this.relayed.get(peerPubkey)?.remoteStream || null; }
+  getRemoteStream(peerPubkey) { return this.relayed.get(peerPubkey)?.remoteStream || this.peers.get(peerPubkey)?.remoteStream || null; }
 
-  remoteKeys() { return [...this.peers.keys(), ...this.relayed.keys()]; }
+  remoteKeys() { return [...new Set([...this.peers.keys(), ...this.relayed.keys()])]; }
 
   getParticipants() {
     return Array.from(this.participants, ([key, p]) => {
-      const pubkey = p.isLocal ? this.auth.pubkey : this.sfu.pubkeyByShortId.get(key) || null;
+      const pubkey = p.isLocal ? this.auth.pubkey : this.pubkeyByShortId.get(key) || null;
       return { ...p, key, pubkey, hasVideo: !!p.hasVideo && (this._may(pubkey, 'voice-video') || this._may(pubkey, 'screen-share')) };
     });
   }
@@ -907,38 +894,16 @@ export class VoiceSession extends EventTarget {
       this._leadTimer = setTimeout(() => { if (this.roomId) this._publishPresence(action).catch(() => {}); }, (lead - PRESENCE_LEAD_S) * 1000);
       return;
     }
-    const isHb = action === 'heartbeat';
-    const capScores = isHb ? this._capScores() : {};
-    const uplinkKbps = this._estimateUplinkKbps();
-    const uplinkClass = this._sfuUplinkClass();
     const signed = await this.auth.sign({
       kind: 30078, created_at: replaceableTs(address),
       tags: [['d', address], ['action', action], ['channel', this.channelName], ['server', this.serverId], ['s', this.serverId]],
-      content: JSON.stringify({ action, name: this.displayName, channel: this.channelName, muted: !!this.userMuted, ts: Date.now(), since: this._joinTs, ...(this._stay ? { vk: this._stay.vk } : {}), capScores, uplinkKbps, uplinkClass, hub: this._sfuOwnClaim(), ...(this._isHub() ? { hubQuality: this._hubConfig() } : {}), ...(this.stableRelay ? { stableRelay: true } : {}), ...(this.bridge ? { bridge: true } : {}), ...(this.carry?.on ? { carry: true, carryEnd: this.carry.ends } : {}), ...(this._localSpeaking ? { speaking: true } : {}) })
+      content: JSON.stringify({ action, name: this.displayName, channel: this.channelName, muted: !!this.userMuted, ts: Date.now(), since: this._joinTs, ...this.links.presence(), ...(this.forward.capable ? { voiceFrames: 1 } : {}), ...(this.bridge ? { bridge: true } : {}), ...(this._localSpeaking ? { speaking: true } : {}) })
     });
     this.pool.publish(signed);
   }
 
-  _estimateUplinkKbps() {
-    let best = 0;
-    for (const [, peer] of this.peers) {
-      if (!peer.pc || peer.pc.connectionState !== 'connected') continue;
-      const v = peer._lastAvailOutKbps || 0;
-      if (v > best) best = v;
-    }
-    return best;
-  }
-
-  _capScores() {
-    const out = {};
-    for (const [pk, peer] of this.peers) {
-      if (peer._lastAvailOutKbps != null) out[pk] = peer._lastAvailOutKbps;
-    }
-    return out;
-  }
-
   _reflexiveAddrs() {
-    return this._lastReflexive && !this.forceRelay ? [this._lastReflexive] : [];
+    return this._lastReflexive ? [this._lastReflexive] : [];
   }
 
   _noteLocalSpeaking() {
@@ -994,8 +959,11 @@ export class VoiceSession extends EventTarget {
       this._emit('media-warning', { message: 'your video was stopped: you no longer have permission to share it here' });
       if (this.screenSharing) this.setScreen(false); else this.setCamera(false);
     }
-    for (const pk of Array.from(this.peers.keys())) {
-      if (this.bans.isBanned(this.serverId, pk) || this.bans.isTimedOut(this.serverId, pk) || this.bans.isKicked?.(this.serverId, pk) || !this._may(pk, 'voice-join')) this._closePeer(pk);
+    for (const pk of new Set([...this.peers.keys(), ...this.pubkeyByShortId.values()])) {
+      if (this._admits(pk)) continue;
+      this._closePeer(pk);
+      this.forward.forget(pk);
+      this.links.forget(pk);
     }
   }
 
@@ -1003,62 +971,92 @@ export class VoiceSession extends EventTarget {
     if (event.pubkey === this.auth.pubkey) return;
     let data; try { data = JSON.parse(event.content); } catch { return; }
     if (Date.now() - (data.ts || 0) > PRESENCE_LIVE_MS) return;
+    const pk = event.pubkey;
     const mark = presenceMark(event, data);
-    if (outOfOrder(this._presenceOrder.get(event.pubkey), mark)) return;
-    this._presenceOrder.set(event.pubkey, mark);
-    const shortId = 'nostr-' + event.pubkey.slice(0, 12);
-    const prev = this.sfu.seen.get(event.pubkey);
+    if (outOfOrder(this._presenceOrder.get(pk), mark)) return;
+    this._presenceOrder.set(pk, mark);
+    const shortId = 'nostr-' + pk.slice(0, 12);
+    const prev = this.seen.get(pk);
     if (data.action !== 'leave' && prev && (data.ts || 0) < prev.ts) return;
-    const since = typeof data.since === 'number' ? data.since : 0;
-    const reborn = !!prev && data.action !== 'leave' && ((data.action === 'join' && (data.ts || 0) > prev.ts) || (!!since && !!prev.since && since > prev.since));
-    if (data.action === 'leave') { this.sfu.seen.delete(event.pubkey); this.sfu.suspect.delete(event.pubkey); }
-    else this.sfu.seen.set(event.pubkey, { at: Date.now() - Math.min(Math.max(0, Date.now() - (data.ts || 0)), PRESENCE_LIVE_MS), claim: data.hub || null, cls: typeof data.uplinkClass === 'number' ? data.uplinkClass : 0, stable: data.stableRelay === true, bridge: data.bridge === true, carry: data.carry === true, carryEnd: data.carry === true && data.carryEnd !== false, quality: data.hubQuality && typeof data.hubQuality.bitrateKbps === 'number' ? { bitrateKbps: data.hubQuality.bitrateKbps, stereo: data.hubQuality.stereo !== false, fec: data.hubQuality.fec !== false, source: data.hubQuality.source === 'admin' ? 'admin' : 'hub' } : null, ts: data.ts || 0, since: since || (prev ? prev.since : 0), joinTs: data.action === 'join' ? (data.ts || 0) : reborn ? since : (prev ? prev.joinTs : 0) });
-    if (reborn) this._stay?.forget(event.pubkey);
-    if (data.action !== 'leave') this._stay?.learn(event.pubkey, data.vk);
-    if (reborn) this._sfuReborn(event.pubkey, since);
-    this._noteRoomQuality();
-    if (data.capScores || data.uplinkKbps != null) {
-      if (!this.sfu.capacityMatrix) this.sfu.capacityMatrix = new Map();
-      this.sfu.capacityMatrix.set(event.pubkey, { ...(data.capScores || {}), _self: data.uplinkKbps || 0 });
-    }
-    if (data.reflexive && Array.isArray(data.reflexive) && data.reflexive.length) {
-      if (!this.sfu.reflexiveByPeer) this.sfu.reflexiveByPeer = new Map();
-      this.sfu.reflexiveByPeer.set(event.pubkey, data.reflexive);
-    }
     if (data.action === 'leave') {
-      this.participants.delete(shortId);
-      this.sfu.pubkeyByShortId.delete(shortId);
-      this._closePeer(event.pubkey);
-      this.carry?.left(event.pubkey);
-      this._dropRelayed(event.pubkey);
-      this._stay?.forget(event.pubkey);
-      this._early.forget(event.pubkey); this._orphans.forget(event.pubkey); this._offers.forget(event.pubkey);
-      this._sfuMaybeElect();
+      this._forget(pk);
+      this._emit('participants', { list: this.getParticipants() });
+      return;
     }
-    else if (!this.participants.has(shortId)) {
-      this.participants.set(shortId, { identity: data.name || event.pubkey.slice(0, 8), isSpeaking: false, isMuted: false, isLocal: false, hasVideo: false, connectionQuality: 'connecting' });
-      this.sfu.pubkeyByShortId.set(shortId, event.pubkey);
-      if (data.stableRelay === true) this._sfuElect(); else this._sfuMaybeElect();
-      this._maybeConnect(event.pubkey);
-    } else {
-      if (!this.sfu.pubkeyByShortId.has(shortId)) this.sfu.pubkeyByShortId.set(shortId, event.pubkey);
-      this._sfuMaybeElect();
-      if (this._sfuShouldHaveConnectionTo(event.pubkey) && !this.peers.has(event.pubkey)) this._maybeConnect(event.pubkey);
-    }
+    const since = typeof data.since === 'number' ? data.since : 0;
+    const reborn = !!prev && ((data.action === 'join' && (data.ts || 0) > prev.ts) || (!!since && !!prev.since && since > prev.since));
+    if (reborn) this._reborn(pk, since);
+    this.seen.set(pk, { at: Date.now() - Math.min(Math.max(0, Date.now() - (data.ts || 0)), PRESENCE_LIVE_MS), ts: data.ts || 0, since: since || (prev ? prev.since : 0), bridge: data.bridge === true, voiceFrames: data.voiceFrames === 1 });
+    this.links.learn(pk, data);
+    if (!this.participants.has(shortId)) this.participants.set(shortId, { identity: data.name || pk.slice(0, 8), isSpeaking: false, isMuted: false, isLocal: false, hasVideo: false, connectionQuality: 'connecting' });
+    this.pubkeyByShortId.set(shortId, pk);
+    if (this._admits(pk)) this.links.admit(pk);
+    if (!this.peers.has(pk) && !this.retrySchedule[pk]) this._maybeConnect(pk);
     const remote = this.participants.get(shortId);
-    if (remote && typeof data.muted === 'boolean' && data.action !== 'leave') remote.isMuted = data.muted;
+    if (typeof data.muted === 'boolean') remote.isMuted = data.muted;
     this._emit('participants', { list: this.getParticipants() });
-    if (data.action !== 'leave') {
-      for (const h of this._stay?.take(event.pubkey) || []) this._handleSignal(h.event, h.at);
-      for (const held of this._orphans.take(event.pubkey)) this._handleSignal(held);
-    }
+    for (const held of this.links.stay?.take(pk) || []) this._handleSignal(held.event, held.at);
   }
 
-  _sfuShouldHaveConnectionTo(peerPubkey) {
-    if (this.carry?.keeps(peerPubkey)) return true;
-    if (!this.sfu.hub) return false;
-    if (this.sfu.hub === this.auth.pubkey) return true;
-    return peerPubkey === this.sfu.hub;
+  _reborn(pk, since) {
+    const stale = this.peers.get(pk);
+    if (stale && since && stale.since >= since) return;
+    this._dbg('reborn', { peer: pk.slice(0, 6) });
+    if (stale) this._closePeer(pk, { quiet: true, replacing: true });
+    this.forward.forget(pk);
+    this.links.forget(pk);
+    this._cancelReconnect(pk);
+  }
+
+  _forget(pk) {
+    const shortId = 'nostr-' + pk.slice(0, 12);
+    this.participants.delete(shortId);
+    this.pubkeyByShortId.delete(shortId);
+    this.seen.delete(pk);
+    this._inboxes.delete(pk);
+    this._early.forget(pk); this._offers.forget(pk);
+    this._cancelReconnect(pk);
+    this._closePeer(pk);
+    this.forward.forget(pk);
+    this.links.forget(pk);
+  }
+
+  _linked(pk) {
+    return this.peers.get(pk)?.pc?.connectionState === 'connected' || this._forwarded(pk);
+  }
+
+  _prune(now = Date.now()) {
+    let changed = false;
+    for (const pk of Array.from(this.pubkeyByShortId.values())) {
+      const seen = this.seen.get(pk);
+      if (seen && now - seen.at <= PEER_STALE_MS) continue;
+      if (seen && this._linked(pk) && now - seen.at <= PEER_STALE_MS * 2) continue;
+      this._forget(pk);
+      changed = true;
+    }
+    if (changed) this._emit('participants', { list: this.getParticipants() });
+  }
+
+  async _poll() {
+    const tasks = [];
+    for (const [, peer] of this.peers) {
+      if (!peer.pc || peer.pc.connectionState !== 'connected') continue;
+      tasks.push(peer.pc.getStats().then((stats) => {
+        stats.forEach((r) => {
+          if (r.type !== 'candidate-pair' || r.state !== 'succeeded' || !(r.nominated || r.selected) || !r.localCandidateId) return;
+          const local = stats.get?.(r.localCandidateId);
+          if (local && (local.candidateType === 'srflx' || local.candidateType === 'prflx') && (local.address || local.ip) && local.port) this._lastReflexive = { addr: local.address || local.ip, port: local.port, type: local.candidateType, protocol: local.protocol };
+        });
+      }).catch(() => {}));
+    }
+    await Promise.all(tasks);
+    this._prune();
+    this.paths.check();
+  }
+
+  _admits(pk) {
+    if (this.bans && this.serverId && (this.bans.isBanned?.(this.serverId, pk) || this.bans.isTimedOut?.(this.serverId, pk) || this.bans.isKicked?.(this.serverId, pk))) return false;
+    return this._may(pk, 'voice-join');
   }
 
   _subscribeSignals() {
@@ -1067,30 +1065,24 @@ export class VoiceSession extends EventTarget {
       (event) => this._handleSignal(event));
   }
 
-  _maybeConnect(peerPubkey, force = false) {
-    if (!peerPubkey || peerPubkey === this.auth.pubkey || this.peers.has(peerPubkey)) return;
-    if (this.bans && this.serverId && (this.bans.isBanned?.(this.serverId, peerPubkey) || this.bans.isTimedOut?.(this.serverId, peerPubkey) || this.bans.isKicked?.(this.serverId, peerPubkey))) return;
-    if (!this._may(peerPubkey, 'voice-join')) return;
-    if (this.forceRelay && !relayServers().length) return;
-
-    if (!force && !this._sfuShouldHaveConnectionTo(peerPubkey)) return;
+  _maybeConnect(peerPubkey) {
+    if (!peerPubkey || peerPubkey === this.auth.pubkey || this.peers.has(peerPubkey) || !this._admits(peerPubkey)) return;
+    this.links.admit(peerPubkey);
     this._cancelReconnect(peerPubkey);
-    this.carry?.trying(peerPubkey);
     const fsmActor = actorFor(this.xstate, this.fsm.peerMachine);
     fsmActor.subscribe((snap) => { const p = this.peers.get(peerPubkey); if (p) p.state = snap.value; });
     fsmActor.start();
-    const peer = { pc: null, audioEl: null, pendingCandidates: [], bufferedCandidates: [], iceTimer: null, disconnectTimer: null, connectTimer: null, failCount: 0, state: 'new', fsm: fsmActor, _stallInterval: null, remoteDescSet: false, trackEndedRestart: false };
+    const peer = { pc: null, audioEl: null, pendingCandidates: [], bufferedCandidates: [], iceTimer: null, disconnectTimer: null, roundTimer: null, giveUpTimer: null, failCount: 0, state: 'new', fsm: fsmActor, _stallInterval: null, remoteDescSet: false, trackEndedRestart: false, muzzled: false };
     this.peers.set(peerPubkey, peer);
-    this._dbg('connect', { peer: peerPubkey.slice(0, 6), force, offerer: this.auth.pubkey > peerPubkey, hub: this.sfu.hub && this.sfu.hub.slice(0, 6) });
+    const isOfferer = this.auth.pubkey > peerPubkey;
+    this._dbg('connect', { peer: peerPubkey.slice(0, 6), offerer: isOfferer });
 
-    peer.relayOnly = this.forceRelay;
-    const pc =this.createPeerConnection({ iceServers: peer.relayOnly ? relayServers() : ICE_SERVERS, bundlePolicy: 'max-bundle', iceCandidatePoolSize: 4, iceTransportPolicy: peer.relayOnly ? 'relay' : 'all' });
+    const pc = this.createPeerConnection({ iceServers: this.links.routes.iceServers(peerPubkey), bundlePolicy: 'max-bundle', iceCandidatePoolSize: 4, iceTransportPolicy: 'all' });
     peer.pc = pc;
-    if (!peer.relayOnly) predictPorts(pc, (n) => this._dbg('predict', { peer: peerPubkey.slice(0, 6), n }));
+    predictPorts(pc, (n) => this._dbg('predict', { peer: peerPubkey.slice(0, 6), n }));
     peer.tally = this.outcomes.attempt(peerPubkey, pc);
 
-    this._armConnectTimer(peer, peerPubkey, fsmActor, this.auth.pubkey > peerPubkey ? CONNECT_TIMEOUT : ANSWER_TIMEOUT);
-    const isOfferer = this.auth.pubkey > peerPubkey;
+    this._armRound(peer, peerPubkey, fsmActor);
     if (isOfferer) {
       const out = outStream(this);
       if (out) out.getTracks().forEach(t => pc.addTransceiver(t, { direction: 'sendrecv', streams: [out] }));
@@ -1099,50 +1091,38 @@ export class VoiceSession extends EventTarget {
     }
     this._wirePeer(peer, peerPubkey, fsmActor, isOfferer);
 
-    peer.bufferedCandidates.push(...reflexCandidates(this.sfu.reflexiveByPeer?.get(peerPubkey)));
+    peer.bufferedCandidates.push(...this._reflexFor(peerPubkey));
+  }
+
+  _reflexFor(pk) {
+    return reflexCandidates(this._reflexiveByPeer.get(pk)).filter((c) => this.links.routes.admits(pk, c.candidate));
   }
 
   _wirePeer(peer, peerPubkey, fsmActor, isOfferer) {
     const pc = peer.pc;
+    this.links.wire(peerPubkey, peer);
     pc.oniceconnectionstatechange = () => this._dbg('ice', { peer: peerPubkey.slice(0, 6), state: pc.iceConnectionState });
     pc.onsignalingstatechange = () => { if (pc.signalingState !== 'stable') return; applyPeerVideo(this, peer); if (peer._renegotiate) { peer._renegotiate = false; this._renegotiate(peerPubkey, peer); } };
     pc.ontrack = (ev) => {
       const stream = ev.streams[0] || new MediaStream([ev.track]);
-      this._dbg('track', { peer: peerPubkey.slice(0, 6), kind: ev.track.kind, stream: stream.id.slice(0, 6), direct: !(ev.track.kind === 'audio' && peer.remoteStream && stream.id !== peer.remoteStream.id), mapped: peer.relayMap?.has(stream.id) || false });
-      if (ev.track.kind === 'audio' && peer.remoteStream && stream.id !== peer.remoteStream.id) {
-        const source = peer.relayMap?.get(stream.id);
-        if (source) this._attachRelayed(peerPubkey, source, ev, stream);
-        else (peer.pendingRelay ||= new Map()).set(stream.id, { ev, stream });
-        return;
-      }
+      this._dbg('track', { peer: peerPubkey.slice(0, 6), kind: ev.track.kind, stream: stream.id.slice(0, 6) });
       if (ev.track.kind === 'video') {
-        const attachVideo = (source) => {
-          ev.track.onunmute = () => this._setRemoteVideo(source, true);
-          ev.track.onmute = () => this._setRemoteVideo(source, false);
-          ev.track.onended = () => this._setRemoteVideo(source, false);
-          this.onVideoTrack?.({ peerPubkey: source, track: ev.track, stream });
-        };
-        if (!peer.relayTxs?.has(ev.transceiver)) { peer.remoteVideoTrack = ev.track; this._sfuRelayAll(); }
-        const via = peer.relayMap?.get(stream.id);
-        if (via) attachVideo(via);
-        else if (this.sfu.hub && this.sfu.hub !== this.auth.pubkey && this.sfu.hub === peerPubkey) {
-          (peer.pendingRelay ||= new Map()).set(stream.id, { ev, stream, attachVideo });
-          setTimeout(() => { const pending = peer.pendingRelay?.get(stream.id); if (pending) { peer.pendingRelay.delete(stream.id); attachVideo(peerPubkey); } }, 1500);
-        } else attachVideo(peerPubkey);
+        ev.track.onunmute = () => this._setRemoteVideo(peerPubkey, true);
+        ev.track.onmute = () => this._setRemoteVideo(peerPubkey, false);
+        ev.track.onended = () => this._setRemoteVideo(peerPubkey, false);
+        this.onVideoTrack?.({ peerPubkey, track: ev.track, stream });
         return;
       }
       peer.arrived = { ev, stream };
-      if (this.carry?.carried(peerPubkey) && pc.connectionState !== 'connected') return;
+      if (this.forward.hears(peerPubkey)) return;
       this._directAudio(peer, peerPubkey, fsmActor);
     };
     pc.onicecandidate = (ev) => {
       if (!ev.candidate) return;
       peer.candidatesOut = (peer.candidatesOut || 0) + 1;
       const cand = ev.candidate.toJSON();
-
-      const cstr = cand.candidate || '';
-      peer.tally?.local(cstr);
-      if (peer.relayOnly && !cstr.includes(' typ relay')) return;
+      peer.tally?.local(cand.candidate || '');
+      this.links.localCandidate(peerPubkey, peer, cand, (list) => this._publishSignal(peerPubkey, 'ice', list));
       peer.pendingCandidates.push(cand);
       if (!peer.iceTimer) peer.iceTimer = setTimeout(() => { peer.iceTimer = null; if (peer.pendingCandidates.length) this._publishSignal(peerPubkey, 'ice', peer.pendingCandidates.splice(0)); }, CANDIDATE_BATCH_MS);
     };
@@ -1152,28 +1132,25 @@ export class VoiceSession extends EventTarget {
       this._dbg('conn', { peer: peerPubkey.slice(0, 6), state: pc.connectionState });
       if (this.peers.get(peerPubkey) !== peer) return;
       if (pc.connectionState === 'connected') {
-        this.carry?.reached(peerPubkey);
-        if (this.carry?.carried(peerPubkey)) this.carry.sync();
-        if (!peer.remoteStream && peer.arrived) this._directAudio(peer, peerPubkey, fsmActor);
+        if (!peer.remoteStream && peer.arrived && !this.forward.hears(peerPubkey)) this._directAudio(peer, peerPubkey, fsmActor);
         peer.failCount = 0; this._cancelReconnect(peerPubkey);
-        if (peer.hubTimer) { clearTimeout(peer.hubTimer); peer.hubTimer = null; }
-        if (this.sfu.hub === peerPubkey && this.sfu.hub !== this.auth.pubkey) { this._publishPresence('hub').catch(() => {}); this._sfuApplyTopology(peerPubkey); }
         if (fsmActor.getSnapshot().can({ type: 'recv_answer' })) fsmActor.send({ type: 'recv_answer' });
-        if (peer.disconnectTimer) { clearTimeout(peer.disconnectTimer); peer.disconnectTimer = null; }
-        if (peer.connectTimer) { clearTimeout(peer.connectTimer); peer.connectTimer = null; }
+        for (const name of ['disconnectTimer', 'roundTimer', 'giveUpTimer']) { if (peer[name]) clearTimeout(peer[name]); peer[name] = null; }
+        this.links.connected(peerPubkey, peer);
         this._applyAudioHints(pc);
-        this._setConnectionQuality(peerPubkey, 'good');
-        this._sfuRelayAll();
+        if (!this.forward.hears(peerPubkey)) this._setConnectionQuality(peerPubkey, 'good');
+        this.forward.sync();
       }
-
-      if (pc.connectionState === 'disconnected' && this.sfu.hub === peerPubkey && !peer.hubTimer) peer.hubTimer = setTimeout(() => { peer.hubTimer = null; this._sfuHubDisconnectGrace(peerPubkey); }, HUB_DISCONNECT_MS);
-      if (pc.connectionState === 'disconnected') { if (peer.connectTimer) { clearTimeout(peer.connectTimer); peer.connectTimer = null; } fsmActor.send({ type: 'disconnect' }); peer.disconnectTimer = setTimeout(() => this._doIceRestart(peer, peerPubkey, fsmActor), DISCONNECT_GRACE); this._setConnectionQuality(peerPubkey, 'poor'); }
+      if (pc.connectionState === 'disconnected') {
+        if (peer.roundTimer) { clearTimeout(peer.roundTimer); peer.roundTimer = null; }
+        fsmActor.send({ type: 'disconnect' });
+        peer.disconnectTimer = setTimeout(() => this._doIceRestart(peer, peerPubkey, fsmActor), DISCONNECT_GRACE);
+        this._setConnectionQuality(peerPubkey, 'poor');
+      }
       if (pc.connectionState === 'failed') this._doIceRestart(peer, peerPubkey, fsmActor);
-      if (pc.connectionState === 'closed') { this._closePeer(peerPubkey); if (this.sfu.hub === peerPubkey) this._sfuOnHubLost(); }
-      if (pc.connectionState === 'failed' && this.sfu.hub === peerPubkey) this._sfuOnHubLost();
+      if (pc.connectionState === 'closed') this._closePeer(peerPubkey);
     };
     this._ensureDataChannel(peer, peerPubkey, isOfferer);
-    if (this.carry?.on) { try { this.carry.channel(peer, peerPubkey, pc.createDataChannel(CARRY_CHANNEL, CARRY_CHANNEL_OPTIONS)); } catch (e) { this._dbg('carry-fail', { err: String(e?.message).slice(0, 80) }); } }
     if (isOfferer) {
       fsmActor.send({ type: 'offer' });
       pc.createOffer().then(o => { o.sdp = this._mungeDtx(o.sdp); return pc.setLocalDescription(o).then(() => { this._dbg('offer', { peer: peerPubkey.slice(0, 6), n: 0 }); this._publishSignal(peerPubkey, 'offer', o); this._armOfferRetry(peer, peerPubkey, o, 1); this._armGatherWatch(peer, peerPubkey); }); }).catch((e) => this._dbg('offer-fail', { peer: peerPubkey.slice(0, 6), err: String(e && e.message).slice(0, 80) }));
@@ -1185,26 +1162,26 @@ export class VoiceSession extends EventTarget {
     this.onAudioTrack?.({ peerPubkey, track: ev.track, stream, peer });
     this._applyPlaybackMute();
     peer.remoteStream = stream;
-    peer.remoteTrack = ev.track;
     this._attachAnalyzer(peerPubkey, stream);
-    this._sfuRelayAll();
     this._emit('remote-stream', { peerPubkey, stream });
     this._applyPlayoutHints(ev.receiver);
     ev.track.onended = () => { if (peer.fsm.getSnapshot().matches('connected')) this._doIceRestart(peer, peerPubkey, fsmActor); };
     if (!peer._stallInterval) peer._stallInterval = setInterval(() => this._checkStall(peer, peerPubkey, fsmActor), STALL_CHECK);
   }
 
-  _armConnectTimer(peer, peerPubkey, fsmActor, wait, waited = wait) {
-    peer.connectTimer = setTimeout(() => {
-      peer.connectTimer = null;
-      if (peer.pc.connectionState === 'connected') return;
-      if (peer.pc.signalingState === 'have-local-offer' && !peer.remoteDescSet && waited < ANSWER_TIMEOUT) { this._armConnectTimer(peer, peerPubkey, fsmActor, ANSWER_TIMEOUT - waited, ANSWER_TIMEOUT); return; }
+  _armRound(peer, peerPubkey, fsmActor, waited = CONNECT_TIMEOUT) {
+    if (peer.roundTimer) clearTimeout(peer.roundTimer);
+    peer.roundTimer = setTimeout(() => {
+      peer.roundTimer = null;
+      const pc = peer.pc;
+      if (this.peers.get(peerPubkey) !== peer || pc.connectionState === 'connected') return;
+      if (pc.signalingState === 'have-local-offer' && !peer.remoteDescSet && waited < ANSWER_TIMEOUT) return this._armRound(peer, peerPubkey, fsmActor, waited + CONNECT_TIMEOUT);
       this._doIceRestart(peer, peerPubkey, fsmActor);
-    }, wait);
+    }, CONNECT_TIMEOUT);
+    peer.roundTimer?.unref?.();
   }
 
   _armGatherWatch(peer, peerPubkey) {
-    if (peer.relayOnly) return;
     if (peer.gatherTimer) clearTimeout(peer.gatherTimer);
     peer.gatherTimer = setTimeout(() => {
       peer.gatherTimer = null;
@@ -1215,7 +1192,7 @@ export class VoiceSession extends EventTarget {
       this._gatherRestartAt.set(peerPubkey, now);
       this._dbg('gather-stall', { peer: peerPubkey.slice(0, 6), gather: peer.pc.iceGatheringState });
       this._closePeer(peerPubkey, { replacing: true });
-      if (this.sfu.hub) this._sfuApplyTopology(this.sfu.hub);
+      this._maybeConnect(peerPubkey);
     }, GATHER_STALL_MS);
   }
 
@@ -1258,7 +1235,8 @@ export class VoiceSession extends EventTarget {
         const p = s.getParameters(); if (!p.encodings?.length) return;
         p.encodings[0].networkPriority = 'high';
 
-        p.encodings[0].maxBitrate = (this._isHub() && !this._isOwnSenderTrack(s.track)) ? this._hubConfig().bitrateKbps * 1000 : (this._targetBitrate || OPUS_BITRATE_LADDER[DEFAULT_AUDIO_QUALITY]);
+        const own = this._targetBitrate || OPUS_BITRATE_LADDER[DEFAULT_AUDIO_QUALITY];
+        p.encodings[0].maxBitrate = this._roomPolicy ? Math.min(own, this._roomPolicy.bitrateKbps * 1000) : own;
         p.encodings[0].priority = 'high';
         s.setParameters(p).catch(() => {});
       });
@@ -1288,27 +1266,45 @@ export class VoiceSession extends EventTarget {
     const pc = peer.pc;
     this._dbg('ice-restart', { peer: peerPubkey.slice(0, 6), conn: pc.connectionState, n: peer.failCount + 1, by: this._callers() });
     if (peer.disconnectTimer) { clearTimeout(peer.disconnectTimer); peer.disconnectTimer = null; }
-    if (peer.connectTimer) { clearTimeout(peer.connectTimer); peer.connectTimer = null; }
+    if (!this._forwarded(peerPubkey)) this._setConnectionQuality(peerPubkey, 'poor');
+    if (this.auth.pubkey < peerPubkey) {
+      if (!peer.giveUpTimer) peer.giveUpTimer = setTimeout(() => {
+        peer.giveUpTimer = null;
+        if (this.peers.get(peerPubkey) !== peer || pc.connectionState === 'connected' || this._forwarded(peerPubkey)) return;
+        this._closePeer(peerPubkey); this._scheduleReconnect(peerPubkey, ++peer.failCount);
+      }, ANSWER_TIMEOUT);
+      return;
+    }
     peer.failCount++;
-    this._setConnectionQuality(peerPubkey, 'poor');
-    if (peer.failCount <= 1 && this.auth.pubkey > peerPubkey && restartsIce(pc)) {
-      fsmActor.send({ type: 'restart' });
+    this.links.escalate(peerPubkey, peer, {
+      restart: () => this._restart(peer, peerPubkey, fsmActor),
+      reconnect: () => { this._closePeer(peerPubkey); this._scheduleReconnect(peerPubkey, peer.failCount); },
+      fail: (why) => this._emit('peer-error', { peerPubkey, stage: 'route', message: 'no direct connection could be made and nothing could carry the traffic: ' + why })
+    });
+  }
 
-      peer.connectTimer = setTimeout(() => {
-        peer.connectTimer = null;
-        if (pc.connectionState === 'connected') return;
-        this._doIceRestart(peer, peerPubkey, fsmActor);
-      }, CONNECT_TIMEOUT);
-      pc.createOffer({ iceRestart: true }).then(o => { o.sdp = this._mungeDtx(o.sdp); return pc.setLocalDescription(o).then(() => this._publishSignal(peerPubkey, 'offer', o)); }).catch(() => this._closePeer(peerPubkey));
-    } else { this._closePeer(peerPubkey); this._scheduleReconnect(peerPubkey, peer.failCount); }
+  _restart(peer, peerPubkey, fsmActor) {
+    const pc = peer.pc;
+    if (!restartsIce(pc)) { this._closePeer(peerPubkey); this._scheduleReconnect(peerPubkey, peer.failCount); return; }
+    fsmActor.send({ type: 'restart' });
+    this._armRound(peer, peerPubkey, fsmActor);
+    pc.createOffer({ iceRestart: true })
+      .then(o => { o.sdp = this._mungeDtx(o.sdp); return pc.setLocalDescription(o).then(() => this._publishSignal(peerPubkey, 'offer', o)); })
+      .catch(() => this._closePeer(peerPubkey));
+  }
+
+  _restartDirect(peerPubkey) {
+    const peer = this.peers.get(peerPubkey);
+    if (!peer) return this._maybeConnect(peerPubkey);
+    if (this.auth.pubkey < peerPubkey) return this._publishSignal(peerPubkey, 'restart', null);
+    return this._restart(peer, peerPubkey, peer.fsm);
   }
 
   _noteReflexive(pk, list) {
-    const map = (this.sfu.reflexiveByPeer ||= new Map());
-    if (JSON.stringify(map.get(pk)) === JSON.stringify(list)) return;
-    map.set(pk, list);
+    if (JSON.stringify(this._reflexiveByPeer.get(pk)) === JSON.stringify(list)) return;
+    this._reflexiveByPeer.set(pk, list);
     const peer = this.peers.get(pk); if (!peer) return;
-    const found = reflexCandidates(list);
+    const found = this._reflexFor(pk);
     if (peer.remoteDescSet) for (const c of found) peer.pc.addIceCandidate(new RTCIceCandidate(c)).catch((e) => this._dbg('ice-add-fail', { peer: pk.slice(0, 6), err: String(e && e.message).slice(0, 80) }));
     else peer.bufferedCandidates.push(...found);
   }
@@ -1316,21 +1312,20 @@ export class VoiceSession extends EventTarget {
   _handleSignal(event, heldAt) {
     const from = event.pubkey; if (from === this.auth.pubkey) return;
     let data; try { data = JSON.parse(event.content); } catch { return; }
-    if (data?.enc === SEALED_VOICE) {
-      if (!this._stay) return;
-      const opened = this._stay.open(from, data);
-      if (!opened) { this._dbg('signal-held', { peer: from.slice(0, 6) }); this._stay.hold(from, event, heldAt); return; }
-      data = opened;
-      if (Array.isArray(data.reflexive)) this._noteReflexive(from, data.reflexive.slice(0, 4));
-    } else if (this._stay?.seals(from)) { this._dbg('signal-drop', { peer: from.slice(0, 6), type: data?.type, why: 'plain-after-sealed' }); return; }
+    if (data?.enc !== SEALED_VOICE) { if (data?.type) this._emit('signal-refused', { peerPubkey: from }); return; }
+    const opened = this.links.stay?.open(from, data);
+    if (!opened) { this._dbg('signal-held', { peer: from.slice(0, 6) }); this.links.stay?.hold(from, event, heldAt); return; }
+    data = opened;
     if (!data?.type) return;
     const since = typeof data.since === 'number' ? data.since : 0;
-    if (data.type.startsWith('carry-')) { if (this._stay?.seals(from)) this.carry?.signal(from, data.type, data.data); return; }
+    if (data.peerSince && data.peerSince !== this._joinTs) return;
+    if (since && since < (this.seen.get(from)?.since || 0)) return;
+    if (Array.isArray(data.reflexive)) this._noteReflexive(from, data.reflexive.slice(0, 4));
     if (data.type === 'offer' && this._offers.stale(from, since, data.n)) { this._dbg('signal-drop', { peer: from.slice(0, 6), type: 'offer', why: 'stale-offer' }); return; }
     this._dbg('signal', { peer: from.slice(0, 6), type: data.type, known: this.peers.has(from), ageMs: Date.now() - event.created_at * 1000 });
     if (data.type === 'bye') {
       const held = this.peers.get(from);
-      if (held && data.data?.fp && fingerprintOf(held.pc?.remoteDescription?.sdp) === data.data.fp) this._onPeerBye(from, held);
+      if (held && data.data?.fp && fingerprintOf(held.pc?.remoteDescription?.sdp) === data.data.fp) this._onPeerBye(from);
       return;
     }
     if (data.type === 'offer' && this.peers.has(from)) {
@@ -1338,53 +1333,46 @@ export class VoiceSession extends EventTarget {
       const was = fingerprintOf(held.pc?.remoteDescription?.sdp);
       const now = fingerprintOf(data.data?.sdp);
       if (was && now && was !== now) {
-        this._dbg('peer-replaced', { peer: from.slice(0, 6), hub: this.sfu.hub === from });
+        this._dbg('peer-replaced', { peer: from.slice(0, 6) });
         this._closePeer(from, { quiet: true, replacing: true });
       }
     }
     if (!this.peers.has(from)) {
-      if (!this.participants.has('nostr-' + from.slice(0, 12))) { this._dbg('signal-held', { peer: from.slice(0, 6), type: data.type, why: 'unknown-participant' }); this._orphans.add(from, event); return; }
-      this._maybeConnect(from, data.type === 'offer');
+      this._maybeConnect(from);
+      if (data.type === 'restart') return;
     }
     const peer = this.peers.get(from); if (!peer) return;
-    if (typeof data.since === 'number') peer.since = Math.max(peer.since || 0, data.since);
+    if (since) peer.since = Math.max(peer.since || 0, since);
     const pc = peer.pc; const fsmActor = peer.fsm;
-    const addCands = (cands) => cands.forEach(c => pc.addIceCandidate(new RTCIceCandidate(c)).catch((e) => this._dbg('ice-add-fail', { peer: from.slice(0, 6), err: String(e && e.message).slice(0, 80) })));
+    if (data.type === 'restart') { if (this.auth.pubkey > from) this._restart(peer, from, fsmActor); return; }
+    const addCands = (cands) => cands.filter((c) => this.links.routes.admits(from, c.candidate)).forEach(c => pc.addIceCandidate(new RTCIceCandidate(c)).catch((e) => this._dbg('ice-add-fail', { peer: from.slice(0, 6), err: String(e && e.message).slice(0, 80) })));
     const fits = (c) => candidateFits(c, pc.remoteDescription?.sdp);
     const drainBuf = () => { addCands(peer.bufferedCandidates.splice(0)); addCands(this._early.take(from, fits)); };
     const doAnswer = async () => {
       if (fsmActor.getSnapshot().can({ type: 'recv_offer' })) fsmActor.send({ type: 'recv_offer' });
-      await pc.setRemoteDescription(new RTCSessionDescription(this._mungeRemote(data.data)));
+      this.links.takeOffer(from, peer, data);
+      await pc.setRemoteDescription(new RTCSessionDescription(this._remoteDescription(from, data.data)));
       peer.remoteDescSet = true; drainBuf();
-      const hasAudioTx = pc.getTransceivers().some(t => t.receiver.track?.kind === 'audio' && !peer.relayTxs?.has(t));
+      const hasAudioTx = pc.getTransceivers().some(t => t.receiver.track?.kind === 'audio');
       if (!hasAudioTx) pc.addTransceiver('audio', { direction: outStream(this) ? 'sendrecv' : 'recvonly' });
       const outS = outStream(this);
-      if (outS) { const hasSender = pc.getSenders().some(s => s.track?.kind === 'audio'); if (!hasSender) outS.getTracks().forEach(t => pc.addTrack(t, outS)); }
-      if (this.cameraStream) { const vt = pc.getTransceivers().find(t => t.receiver.track.kind === 'video' && !t.stopped && !t.sender.track && !peer.relayTxs?.has(t)); if (vt) { vt.direction = 'sendrecv'; vt.sender.replaceTrack(this.cameraStream.getVideoTracks()[0]).catch(() => {}); } }
-      const a = await pc.createAnswer(); a.sdp = this._mungeDtx(a.sdp); await pc.setLocalDescription(a); fsmActor.send({ type: 'sent_answer' }); this._publishSignal(from, 'answer', a, { re: ufragOf(data.data?.sdp) }); this._armGatherWatch(peer, from);
+      if (outS) { const hasSender = pc.getTransceivers().some(t => t.receiver.track?.kind === 'audio' && (t.sender?.track || (peer.muzzled && t.direction === 'sendrecv'))); if (!hasSender) outS.getTracks().forEach(t => pc.addTrack(t, outS)); }
+      if (this.cameraStream) { const vt = pc.getTransceivers().find(t => t.receiver.track.kind === 'video' && !t.stopped && !t.sender.track); if (vt) { vt.direction = 'sendrecv'; vt.sender.replaceTrack(this.cameraStream.getVideoTracks()[0]).catch(() => {}); } }
+      const a = await pc.createAnswer(); a.sdp = this._mungeDtx(a.sdp); await pc.setLocalDescription(a); fsmActor.send({ type: 'sent_answer' }); this._publishSignal(from, 'answer', a, { re: ufragOf(data.data?.sdp) }); this._armGatherWatch(peer, from); this.forward?.sync();
     };
     if (data.type === 'offer') {
+      if (peer.giveUpTimer) { clearTimeout(peer.giveUpTimer); peer.giveUpTimer = null; }
       const polite = this.auth.pubkey < from; const collision = pc.signalingState !== 'stable';
       if (collision && !polite) { this._dbg('signal-drop', { peer: from.slice(0, 6), type: 'offer', why: 'collision-impolite' }); return; }
       if (collision && polite) { pc.setLocalDescription({ type: 'rollback' }).then(doAnswer).catch((e) => this._dbg('rollback-fail', { peer: from.slice(0, 6), err: String(e && e.message).slice(0, 80) })); return; }
       doAnswer().catch((e) => this._dbg('answer-fail', { peer: from.slice(0, 6), err: String(e && e.message).slice(0, 80) }));
     } else if (data.type === 'answer' && pc.signalingState === 'have-local-offer') {
       if (data.re && data.re !== ufragOf(pc.localDescription?.sdp)) { this._dbg('signal-drop', { peer: from.slice(0, 6), type: 'answer', why: 'stale-answer' }); return; }
-      pc.setRemoteDescription(new RTCSessionDescription(this._mungeRemote(data.data))).then(() => { peer.remoteDescSet = true; drainBuf(); }).catch((e) => this._dbg('answer-apply-fail', { peer: from.slice(0, 6), err: String(e && e.message).slice(0, 80) }));
-    } else if (data.type === 'relay') {
-      this._noteRelay(peer, from, data.data.streamId, data.data.src);
+      pc.setRemoteDescription(new RTCSessionDescription(this._remoteDescription(from, data.data))).then(() => { peer.remoteDescSet = true; drainBuf(); }).catch((e) => this._dbg('answer-apply-fail', { peer: from.slice(0, 6), err: String(e && e.message).slice(0, 80) }));
     } else if (data.type === 'ice') {
       const cands = Array.isArray(data.data) ? data.data : [data.data];
       for (const c of cands) { if (peer.remoteDescSet && fits(c)) addCands([c]); else this._early.add(from, c); }
     }
-  }
-
-  _noteRelay(peer, from, streamId, src) {
-    (peer.relayMap ||= new Map()).set(streamId, src);
-    const pending = peer.pendingRelay?.get(streamId);
-    if (!pending) return;
-    peer.pendingRelay.delete(streamId);
-    if (pending.attachVideo) pending.attachVideo(src); else this._attachRelayed(from, src, pending.ev, pending.stream);
   }
 
   _setConnectionQuality(peerPubkey, quality) {
@@ -1395,19 +1383,20 @@ export class VoiceSession extends EventTarget {
     this._emit('participants', { list: this.getParticipants() });
   }
 
-  async _publishSignal(toPubkey, type, data, extra = type === 'offer' ? { n: Date.now() } : {}) {
+  async _publishSignal(toPubkey, type, data, extra = type === 'offer' ? { n: Date.now(), ...this.links.offerFlags(toPubkey) } : {}) {
     if (!this.auth.pubkey || !this.roomId) return;
     this._dbg('pub', { peer: toPubkey.slice(0, 6), type, n: Array.isArray(data) ? data.length : 1 });
     const room = this.roomId;
-    const since = this._joinTs;
-    const tail = type + ':' + (type === 'ice' ? Date.now() : type === 'relay' ? data.streamId : 'sdp');
+    const tail = type + ':' + (type === 'ice' || type === 'restart' ? Date.now() : 'sdp');
     const reflexive = type === 'offer' || type === 'answer' ? this._reflexiveAddrs() : [];
-    const sealed = this._stay?.seal(toPubkey, { type, data, since, ...extra, ...(reflexive.length ? { reflexive } : {}) }, tail);
-    if (!sealed && this._stay?.seals(toPubkey)) return;
-    const content = JSON.stringify(sealed ? sealed.content : { type, data, since, ...extra });
-    const d = 'zellous-rtc:' + room + ':' + this.auth.pubkey + ':' + toPubkey + ':' + (sealed ? await sealed.slot : tail);
+    const sealed = this.links.stay?.seal(toPubkey, { type, data, since: this._joinTs, peerSince: this.seen.get(toPubkey)?.since || undefined, ...extra, ...(reflexive.length ? { reflexive } : {}) }, tail);
+    if (!sealed) {
+      if (type !== 'bye') this._emit('peer-error', { peerPubkey: toPubkey, stage: 'seal', message: 'nothing was sent: this signal could not be encrypted to the peer' });
+      return;
+    }
+    const d = 'zellous-rtc:' + room + ':' + this.auth.pubkey + ':' + toPubkey + ':' + await sealed.slot;
     const expiration = String(Math.floor(Date.now() / 1000) + VOICE_SIGNAL_TTL_S);
-    const signed = await this.auth.sign({ kind: 30078, created_at: replaceableTs(d), tags: [['d', d], ['p', toPubkey], ['r', room], ['expiration', expiration]], content });
+    const signed = await this.auth.sign({ kind: 30078, created_at: replaceableTs(d), tags: [['d', d], ['p', toPubkey], ['r', room], ['expiration', expiration]], content: JSON.stringify(sealed.content) });
     this.pool.publish(signed);
   }
 
@@ -1415,54 +1404,34 @@ export class VoiceSession extends EventTarget {
     const peer = this.peers.get(peerPubkey); if (!peer) return;
     this._dbg('close-peer', { peer: peerPubkey.slice(0, 6), conn: peer.pc && peer.pc.connectionState, by: this._callers() });
     if (!quiet) { const fp = fingerprintOf(peer.pc?.localDescription?.sdp); if (fp) this._publishSignal(peerPubkey, 'bye', { fp }); }
-    if (peer.iceTimer) clearTimeout(peer.iceTimer);
-    if (peer.disconnectTimer) clearTimeout(peer.disconnectTimer);
-    if (peer.connectTimer) clearTimeout(peer.connectTimer);
+    for (const name of ['iceTimer', 'disconnectTimer', 'roundTimer', 'giveUpTimer', 'offerTimer', 'gatherTimer']) if (peer[name]) clearTimeout(peer[name]);
     if (peer._stallInterval) clearInterval(peer._stallInterval);
+    this.links.stopResend(peer);
+    this.peers.delete(peerPubkey);
+    this.links.unwire(peerPubkey, peer);
     try { peer.dc?.close(); } catch {}
     peer.tally?.closing();
     try { peer.pc?.close(); } catch {}
     this._releaseAudio(peerPubkey, peer, this.relayed.get(peerPubkey));
     try { peer.fsm?.stop?.(); } catch {}
-    for (const [src, entry] of Array.from(this.relayed)) if (entry.via === peerPubkey) this._dropRelayed(src);
-    if (peer.hubTimer) clearTimeout(peer.hubTimer);
-    if (peer.offerTimer) clearTimeout(peer.offerTimer);
-    if (peer.gatherTimer) clearTimeout(peer.gatherTimer);
-    if (this.sfu.hub === this.auth.pubkey && !this.carry?.carried(peerPubkey)) {
-      for (const [targetPk, target] of this.peers) {
-        if (targetPk === peerPubkey || !target.relays) continue;
-        let dropped = false;
-        for (const key of [peerPubkey, peerPubkey + '#v']) {
-          const relayed = target.relays.get(key);
-          if (!relayed) continue;
-          try { relayed.tx.direction = 'inactive'; } catch {}
-          target.relayTxs?.delete(relayed.tx);
-          target.relays.delete(key);
-          dropped = true;
-        }
-        if (dropped) this._renegotiate(targetPk, target);
-      }
-    }
-    this.peers.delete(peerPubkey);
     this._emit('peer-closed', { peerPubkey });
-    if (!replacing && this.sfu.hub && this.sfu.hub !== this.auth.pubkey && this.sfu.hub === peerPubkey) this._sfuOnHubLost();
   }
 
-  _onPeerBye(from, held) {
-    this._dbg('bye', { peer: from.slice(0, 6), hub: this.sfu.hub === from });
+  _onPeerBye(from) {
+    this._dbg('bye', { peer: from.slice(0, 6) });
     this._closePeer(from, { quiet: true, replacing: true });
-    if (this.sfu.hub) this._sfuApplyTopology(this.sfu.hub);
+    if (this.auth.pubkey > from && this.pubkeyByShortId.has('nostr-' + from.slice(0, 12))) this._maybeConnect(from);
   }
 
-  _attachRelayed(hubPubkey, source, ev, stream) {
-    this._dbg('relay-attach', { via: hubPubkey.slice(0, 6), src: source.slice(0, 6), stream: stream.id.slice(0, 6) });
+  _attachRelayed(source, player) {
+    const stream = player.stream || new MediaStream([player.track]);
     let entry = this.relayed.get(source);
-    if (!entry) { entry = { audioEl: null, via: hubPubkey }; this.relayed.set(source, entry); }
-    entry.via = hubPubkey;
+    if (!entry) { entry = { audioEl: null }; this.relayed.set(source, entry); }
     entry.remoteStream = stream;
-    this.onAudioTrack?.({ peerPubkey: source, track: ev.track, stream, peer: entry });
-    this._applyPlaybackMute();
+    this.onAudioTrack?.({ peerPubkey: source, track: player.track, stream, peer: entry });
+    this._detachAnalyzer(source);
     this._attachAnalyzer(source, stream);
+    this._applyPlaybackMute();
     this._emit('remote-stream', { peerPubkey: source, stream });
   }
 
@@ -1488,30 +1457,6 @@ export class VoiceSession extends EventTarget {
     pc.createOffer().then((o) => { o.sdp = this._mungeDtx(o.sdp); return pc.setLocalDescription(o).then(() => { this._applyAudioHints(pc); this._publishSignal(peerPubkey, 'offer', o); }); }).catch((e) => this._dbg('renegotiate-fail', { peer: peerPubkey.slice(0, 6), err: String(e && e.message).slice(0, 80) }));
   }
 
-  _sfuRelayAll() {
-    if (this.sfu.hub !== this.auth.pubkey) return;
-    for (const [sourcePk, source] of [...this.peers, ...(this.carry?.sources() || [])]) {
-      const feeds = [[sourcePk, source.remoteTrack, true], [sourcePk + '#v', source.remoteVideoTrack, source.videoOn]];
-      for (const [feedKey, track, wanted] of feeds) {
-        if (!track || !wanted || track.readyState !== 'live') { if (feedKey.length <= 64) this._dbgOnce('relay-skip:' + sourcePk, { src: sourcePk.slice(0, 6), track: track ? track.readyState : 'none', conn: source.pc?.connectionState }); continue; }
-        for (const [targetPk, target] of this.peers) {
-          if (targetPk === sourcePk || targetPk === source.carrier || target.pc?.connectionState !== 'connected') continue;
-          target.relays ||= new Map();
-          target.relayTxs ||= new Set();
-          const existing = target.relays.get(feedKey);
-          if (existing) { if (existing.track !== track) { existing.tx.sender.replaceTrack(track).catch(() => {}); existing.track = track; } continue; }
-          const stream = new MediaStream();
-          const tx = target.pc.addTransceiver(track, { direction: 'sendonly', streams: [stream] });
-          this._dbg('relay-add', { src: sourcePk.slice(0, 6), dst: targetPk.slice(0, 6), stream: stream.id.slice(0, 6), feed: feedKey.length > 64 ? 'v' : 'a' });
-          target.relays.set(feedKey, { tx, track, streamId: stream.id, src: sourcePk });
-          target.relayTxs.add(tx);
-          this._publishSignal(targetPk, 'relay', { streamId: stream.id, src: sourcePk });
-          this._renegotiate(targetPk, target);
-        }
-      }
-    }
-  }
-
   _cancelReconnect(pk) { const e = this.retrySchedule[pk]; if (e) { clearTimeout(e.timer); delete this.retrySchedule[pk]; } }
   _scheduleReconnect(pk, attempt) {
     const a = attempt || 0;
@@ -1526,258 +1471,10 @@ export class VoiceSession extends EventTarget {
     this.retrySchedule[pk] = { attempt: a, timer };
   }
 
-  _sfuStart() {
-    this.sfu.actor = actorFor(this.xstate, this.fsm.sfuMachine);
-    this.sfu.actor.start();
-    this.sfu.hub = null;
-    this.sfu.myClass = undefined;
-    this.sfu.capacityMatrix = new Map();
-    this.sfu.reflexiveByPeer = new Map();
-    this._sfuStopStats();
-    this.sfu.statsInterval = setInterval(() => this._sfuPoll(), 2500);
-    this.sfu.watchdog = setInterval(() => this._sfuWatchdog(), HUB_WATCH_MS);
-    this._sfuMaybeElect();
-  }
-
-  _sfuWatchdog() {
-    const now = Date.now();
-    const gap = this.sfu.lastTick ? now - this.sfu.lastTick : 0;
-    this.sfu.lastTick = now;
-    if (gap > STALL_GAP_MS) this.sfu.calmAt = now + STALL_GRACE_MS;
-    if (!this.sfu.hub) return;
-    if (this.sfu.hub === this.auth.pubkey) {
-      if (now - (this.sfu.pingedAt || 0) >= HUB_PING_MS - HUB_WATCH_MS / 2) {
-        this.sfu.pingedAt = now;
-        for (const [, peer] of this.peers) this._dcSendJSON(peer, { type: 'hb', relays: this._relayMapFor(peer) });
-      }
-      return;
-    }
-    const hubPeer = this.peers.get(this.sfu.hub);
-    if (!hubPeer) return;
-    this._sfuSampleLink(hubPeer);
-    if (now < (this.sfu.calmAt || 0)) return;
-    const link = linkOf(hubPeer);
-    if (silenceMs(link, now) > thresholdMs(link, !!this.sfu.seen.get(this.sfu.hub)?.stable)) this._sfuOnHubLost(true);
-  }
-  _relayMapFor(peer) {
-    const out = {};
-    if (peer.relays) for (const [, r] of peer.relays) out[r.streamId] = r.src;
-    return out;
-  }
-  async _sfuSampleLink(peer) {
-    const link = linkOf(peer);
-    if (link.sampling || peer.pc?.connectionState !== 'connected') return;
-    link.sampling = true;
-    try {
-      const count = await transportBytes(peer.pc);
-      const now = Date.now();
-      noteTransport(link, count, now, now >= (this.sfu.calmAt || 0));
-    } catch {} finally { link.sampling = false; }
-  }
-  _sfuStop() {
-    this.carry?.stop();
-    this.paths?.stop();
-    this._sfuStopStats();
-    if (this.sfu.routeTimer) { clearTimeout(this.sfu.routeTimer); this.sfu.routeTimer = null; }
-    this.sfu.routeFor = null;
-    this.sfu.actor?.send({ type: 'dissolve' });
-    this.sfu.hub = null;
-    this.sfu.capacityMatrix?.clear();
-    this.sfu.reflexiveByPeer?.clear();
-    this.sfu.seen.clear();
-    this.sfu.suspect.clear();
-    this.sfu.stableBan?.clear();
-    this.sfu.pubkeyByShortId.clear();
-    this._lastReflexive = null;
-  }
-  _sfuStopStats() { if (this.sfu.watchdog) { clearInterval(this.sfu.watchdog); this.sfu.watchdog = null; } if (this.sfu.statsInterval) { clearInterval(this.sfu.statsInterval); this.sfu.statsInterval = null; } if (this.sfu.electionTimer) { clearTimeout(this.sfu.electionTimer); this.sfu.electionTimer = null; } }
-  async _sfuPoll() {
-    const tasks = [];
-    for (const [pk, peer] of this.peers) {
-      if (!peer.pc || peer.pc.connectionState !== 'connected') continue;
-      tasks.push(peer.pc.getStats().then(stats => {
-        let pairRtt = null, availOut = null, lossFrac = 0, reflex = null;
-        stats.forEach(r => {
-          if (r.type === 'candidate-pair' && r.state === 'succeeded' && (r.nominated || r.selected)) {
-            if (r.currentRoundTripTime != null) pairRtt = r.currentRoundTripTime;
-            if (r.availableOutgoingBitrate != null) availOut = r.availableOutgoingBitrate;
-
-            const localId = r.localCandidateId; if (localId) {
-              const local = stats.get?.(localId); if (local && (local.candidateType === 'srflx' || local.candidateType === 'prflx' || local.candidateType === 'relay')) {
-                reflex = { addr: local.address || local.ip, port: local.port, type: local.candidateType, protocol: local.protocol };
-              }
-            }
-          }
-          if (r.type === 'remote-inbound-rtp' && r.kind === 'audio' && r.fractionLost != null) {
-            lossFrac = Math.max(lossFrac, r.fractionLost);
-          }
-        });
-
-        let capKbps = null;
-        if (availOut != null && availOut > 0) capKbps = Math.round(availOut / 1000);
-        else if (pairRtt != null) {
-          const rttMs = pairRtt * 1000;
-          capKbps = Math.round(2000 * Math.max(0, 1 - rttMs / 400) * Math.max(0, 1 - lossFrac * 4));
-        }
-        if (capKbps != null) peer._lastAvailOutKbps = capKbps;
-        if (reflex && reflex.addr && reflex.port) this._lastReflexive = reflex;
-      }).catch(() => {}));
-    }
-    await Promise.all(tasks);
-    this._sfuPruneStale();
-    this.carry?.sync();
-    this.paths?.check();
-    this._sfuRelayAll();
-    this._sfuMaybeElect();
-  }
-
-  _sfuPruneStale() {
-    const now = Date.now();
-    let changed = false;
-    for (const shortId of Array.from(this.participants.keys())) {
-      if (shortId === 'local') continue;
-      const pk = this.sfu.pubkeyByShortId.get(shortId);
-      if (!pk) continue;
-      const seen = this.sfu.seen.get(pk);
-      if (seen && now - seen.at <= PEER_STALE_MS) continue;
-      if (pk === this.sfu.hub && linkAlive(this.peers.get(pk), now)) continue;
-      if (seen && this.peers.get(pk)?.pc?.connectionState === 'connected' && now - seen.at <= PEER_STALE_MS * 2) continue;
-      this.participants.delete(shortId);
-      this.sfu.pubkeyByShortId.delete(shortId);
-      this.sfu.seen.delete(pk);
-      this._closePeer(pk);
-      this._dropRelayed(pk);
-      changed = true;
-    }
-    if (changed) this._emit('participants', { list: this.getParticipants() });
-  }
-
-  _sfuMaybeElect() {
-    if (this.sfu.electionTimer) return;
-    this.sfu.electionTimer = setTimeout(() => { this.sfu.electionTimer = null; this._sfuElect(); }, 600);
-  }
-
-  _sfuUplinkClass() {
-    const raw = Math.round(Math.log2(this._estimateUplinkKbps() + 1));
-    if (this.sfu.myClass === undefined || raw > this.sfu.myClass) this.sfu.myClass = raw;
-    return this.sfu.myClass;
-  }
-
-  _sfuLiveSet() {
-    return buildLiveSet({ now: Date.now(), selfPk: this.auth.pubkey, selfClaim: this._sfuOwnClaim(), selfClass: this.sfu.myClass, selfStable: this.stableRelay, selfJoinTs: this._joinTs, seen: this.sfu.seen, hub: this.sfu.hub, suspect: this.sfu.suspect, peerOf: (pk) => this.peers.get(pk) });
-  }
-
-  _sfuReborn(pk, since = 0) {
-    this.sfu.suspect.delete(pk);
-    const stale = this.peers.get(pk);
-    if (!stale || (since && stale.since >= since)) return;
-    const wasHub = this.sfu.hub === pk;
-    this._dbg('reborn', { peer: pk.slice(0, 6), wasHub });
-    if (wasHub) {
-      this.sfu.hub = null;
-      this.sfu.routeFor = null;
-      this._emit('hub-lost', { hub: pk, silent: true, why: 'reborn', hbAgeMs: null, netAgeMs: null });
-    }
-    this._closePeer(pk);
-    this._dropRelayed(pk);
-    if (wasHub) this._sfuElect();
-  }
-
-  _sfuOwnClaim() {
-    const hub = this.sfu.hub;
-    const { claim, confirmed } = ownClaim({ hub, selfPk: this.auth.pubkey, hubConnected: !!hub && this.peers.get(hub)?.pc?.connectionState === 'connected', confirmed: this._hubConfirmed });
-    if (hub) this._hubConfirmed = confirmed;
-    return claim;
-  }
-
-  _sfuPick(live) {
-    return pickHub({ live, stableBan: this.sfu.stableBan, now: Date.now() });
-  }
-
-  _sfuHubContradicted(live) {
-    const hub = this.sfu.hub;
-    const hubPeer = hub && this.peers.get(hub);
-    return hubContradicted({ live, hub, selfPk: this.auth.pubkey, hubConnected: hubPeer?.pc?.connectionState === 'connected', hubLink: hubPeer ? linkOf(hubPeer) : null, hubStable: this.sfu.seen.get(hub)?.stable, hubAt: this.sfu.hubAt, confirmed: this._hubConfirmed, now: Date.now(), seenAt: (pk) => this.sfu.seen.get(pk)?.at });
-  }
-
-  _sfuElect() {
-    if (this.carry?.holding(this.sfu.hub)) return;
-    const live = this._sfuLiveSet();
-    if (this._sfuHubContradicted(live)) { this._sfuOnHubLost(true, 'contradicted'); return; }
-    const winner = this._sfuPick(live);
-    if (!winner) return;
-    if (winner === this.sfu.hub) { this._sfuApplyTopology(winner); return; }
-    const previous = this.sfu.hub;
-    this.sfu.hub = winner;
-    this.sfu.hubAt = Date.now();
-    setTimeout(() => { if (this.sfu.hub === winner) this._sfuMaybeElect(); }, reelectDelayMs(live.get(winner)?.stable));
-    this.sfu.routeFor = null;
-    try { this.sfu.actor?.send({ type: 'elect' }); } catch {}
-    this.sfu.actor?.send({ type: 'elected' });
-    this._dbg('elect', { hub: winner.slice(0, 6), previous: previous && previous.slice(0, 6), live: [...live].map(([pk, v]) => pk.slice(0, 6) + ':' + (this.sfu.seen.get(pk) ? Date.now() - this.sfu.seen.get(pk).at : 0) + ':' + (v.claim ? v.claim.slice(0, 6) : '-')) });
-    this._emit('hub-changed', { hub: winner, previous, uplink: live.get(winner).cls, voters: live.size });
-    for (const [, peer] of this.peers) if (peer.pc) this._applyAudioHints(peer.pc);
-    this._noteRoomQuality();
-    this._publishPresence('hub').catch(() => {});
-    this._sfuApplyTopology(winner);
-  }
-
-  _sfuApplyTopology(hubPk) {
-    if (hubPk !== this.auth.pubkey) {
-      if (this.peers.get(hubPk)?.pc?.connectionState === 'connected') for (const pk of Array.from(this.peers.keys())) if (pk !== hubPk && this.sfu.seen.get(pk)?.claim !== pk && !this.carry?.keeps(pk)) this._closePeer(pk);
-      if (!this.peers.has(hubPk)) this._maybeConnect(hubPk);
-      this._sfuWatchRoute(hubPk);
-      return;
-    }
-    for (const pk of this._sfuLiveSet().keys()) if (pk !== this.auth.pubkey && !this.peers.has(pk)) this._maybeConnect(pk);
-    this._sfuRelayAll();
-  }
-
-  _sfuWatchRoute(hubPk) {
-    if (this.sfu.routeFor === hubPk) return;
-    this.sfu.routeFor = hubPk;
-    if (this.sfu.routeTimer) clearTimeout(this.sfu.routeTimer);
-    this.sfu.routeTimer = setTimeout(() => {
-      this.sfu.routeTimer = null;
-      if (this.sfu.hub !== hubPk) return;
-      if (this.peers.get(hubPk)?.pc?.connectionState === 'connected') return;
-      this._dbg('route-timeout', { hub: hubPk.slice(0, 6), conn: this.peers.get(hubPk)?.pc?.connectionState || null });
-      this.sfu.routeFor = null;
-      this._sfuOnHubLost();
-    }, HUB_ROUTE_TIMEOUT_MS);
-  }
-
-  _sfuHubDisconnectGrace(pk) {
-    const peer = this.peers.get(pk);
-    if (!peer || this.sfu.hub !== pk) return;
-    if (holdsDisconnectedHub({ stable: this.sfu.seen.get(pk)?.stable, connectionState: peer.pc?.connectionState, link: linkOf(peer), now: Date.now() })) {
-      peer.hubTimer = setTimeout(() => { peer.hubTimer = null; this._sfuHubDisconnectGrace(pk); }, HUB_WATCH_MS);
-      return;
-    }
-    this._sfuOnHubLost();
-  }
-
-  _sfuOnHubLost(silent = false, why) {
-    const lost = this.sfu.hub;
-    if (!lost || lost === this.auth.pubkey) return;
-    if (!silent && this.peers.get(lost)?.pc?.connectionState === 'connected') return;
-    if (why !== 'no-carrier' && this.carry?.holds(lost)) return;
-    const lostLink = this.peers.get(lost) && linkOf(this.peers.get(lost));
-    if (this.sfu.seen.get(lost)?.stable && !(lostLink && (lostLink.hbAt || lostLink.netAt))) (this.sfu.stableBan ||= new Map()).set(lost, Date.now() + STABLE_HUB_BAN_MS);
-    this.sfu.suspect.set(lost, Date.now());
-    this.sfu.hub = null;
-    this.sfu.routeFor = null;
-    const link = this.peers.get(lost) && linkOf(this.peers.get(lost));
-    const at = Date.now();
-    this._emit('hub-lost', { hub: lost, silent, hbAgeMs: link && link.hbAt ? at - link.hbAt : null, netAgeMs: link && link.netAt ? at - link.netAt : null, why });
-    if (silent) { this._closePeer(lost); this._dropRelayed(lost); }
-    this._sfuElect();
-  }
-
   debug() {
     const peers = [];
     for (const [pk, peer] of this.peers) peers.push({ pubkey: pk.slice(0, 12), fsmState: peer.fsm?.getSnapshot().value, iceState: peer.pc?.iceConnectionState, connState: peer.pc?.connectionState, candidates: peer.pendingCandidates.length, buffered: peer.bufferedCandidates.length });
-    return { fsm: this.actor?.getSnapshot().value, peers, participants: this.getParticipants(), sfu: { mode: this.sfu.actor?.getSnapshot().value || 'mesh', hub: this.sfu.hub?.slice(0, 12) || null }, retrySchedule: this.retrySchedule, outcomes: this.outcomes.snapshot() };
+    return { fsm: this.actor?.getSnapshot().value, peers, participants: this.getParticipants(), paths: this.links.paths(), mesh: this.links.mesh?.status() || null, forward: this.forward.status(), retrySchedule: this.retrySchedule, outcomes: this.outcomes.snapshot() };
   }
 
   heal() {
@@ -1789,14 +1486,6 @@ export class VoiceSession extends EventTarget {
   _emit(t, d) { this.dispatchEvent(new CustomEvent(t, { detail: d })); }
 
   _callers() { return (new Error().stack.split('\n').slice(3, 6)).map((l) => { const m = /at (?:VoiceSession\.)?(\S+).*:(\d+):\d+\)?$/.exec(l.trim()); return m ? m[1] + ':' + m[2] : l.trim().slice(0, 20); }).join('<'); }
-
-  _dbgOnce(key, d) {
-    const now = Date.now();
-    this._dbgSeen ||= new Map();
-    if (now - (this._dbgSeen.get(key) || 0) < 3000) return;
-    this._dbgSeen.set(key, now);
-    this._dbg(key.split(':')[0], d);
-  }
 
   _dbg(k, d = {}) { this.dispatchEvent(new CustomEvent('dbg', { detail: { k, ...d } })); }
 }

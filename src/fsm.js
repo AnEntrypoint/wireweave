@@ -50,14 +50,6 @@ export const createFSM = (xstate = machine) => {
         reconnecting: { on: { connected: 'connected', disconnect: 'disconnecting', fail: 'idle' } },
         disconnecting: { on: { done: 'idle' } }
       }
-    }),
-    sfuMachine: xstate.createMachine({
-      initial: 'mesh',
-      states: {
-        mesh: { on: { elect: 'electing' } },
-        electing: { on: { elected: 'star', dissolve: 'mesh' } },
-        star: { on: { dissolve: 'mesh' } }
-      }
     })
   };
 };

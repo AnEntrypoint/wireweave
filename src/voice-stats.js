@@ -33,15 +33,14 @@ export async function readLinkStats(voice) {
   await Promise.all([...voice.peers].filter(([, p]) => p.pc && p.pc.connectionState === 'connected').map(async ([pk, p]) => {
     try { direct.set(pk, await readPeer(p.pc)); } catch { direct.delete(pk); }
   }));
-  const hub = voice.sfu && voice.sfu.hub;
-  const viaHub = hub && hub !== voice.auth.pubkey ? direct.get(hub) || null : null;
   const links = {};
   for (const p of voice.getParticipants()) {
     if (p.isLocal || !p.pubkey) continue;
-    if (direct.has(p.pubkey)) links[p.pubkey] = direct.get(p.pubkey);
-    else if (viaHub) links[p.pubkey] = { ...viaHub, viaHub: true };
+    const path = voice.peerPath(p.pubkey);
+    if (path.path === 'forwarded') links[p.pubkey] = { rttMs: null, lossPct: 0, jitterMs: null, level: 'unknown', forwarded: true, via: path.via };
+    else if (direct.has(p.pubkey)) links[p.pubkey] = direct.get(p.pubkey);
   }
   const rank = { unknown: 0, good: 1, fair: 2, poor: 3 };
-  const own = viaHub || [...direct.values()].sort((a, b) => rank[b.level] - rank[a.level])[0] || null;
+  const own = [...direct.values()].sort((a, b) => rank[b.level] - rank[a.level])[0] || null;
   return { own, links };
 }

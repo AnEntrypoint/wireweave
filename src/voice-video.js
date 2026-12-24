@@ -5,7 +5,7 @@ export const FULL_VIDEO_KBPS = 6000;
 
 export const CAMERA_KEYS = ['cameraResolution', 'cameraFps', 'backgroundBlur'];
 export const SCREEN_KEYS = ['screenResolution', 'screenFps', 'screenHint'];
-export const VIDEO_SENDER_KEYS = ['cameraBitrateKbps', 'screenBitrateKbps', 'videoCodec', 'hubVideoBitrateKbps', 'screenHint'];
+export const VIDEO_SENDER_KEYS = ['cameraBitrateKbps', 'screenBitrateKbps', 'videoCodec', 'screenHint'];
 
 const sized = (height) => { const s = VIDEO_SIZES[height]; return s ? { width: { ideal: s[0] }, height: { ideal: s[1] } } : {}; };
 
@@ -15,14 +15,14 @@ export const cameraConstraints = (settings, deviceId = null) => ({
 
 export const screenConstraints = (settings) => ({ ...sized(settings.screenResolution), frameRate: { ideal: settings.screenFps, max: settings.screenFps } });
 
-export const videoSenderPlan = (settings, { own, screen, want = 'auto' }) => {
-  let kbps = own ? (screen ? settings.screenBitrateKbps : settings.cameraBitrateKbps) : settings.hubVideoBitrateKbps;
+export const videoSenderPlan = (settings, { screen, want = 'auto' }) => {
+  let kbps = screen ? settings.screenBitrateKbps : settings.cameraBitrateKbps;
   let scale = 1;
   if (want === 'low') { kbps = kbps ? Math.min(kbps, LOW_VIDEO_KBPS) : LOW_VIDEO_KBPS; scale = LOW_VIDEO_SCALE; }
   if (want === 'high' && !kbps) kbps = FULL_VIDEO_KBPS;
   return {
-    maxBitrate: kbps ? kbps * 1000 : null, scale, codec: own ? settings.videoCodec : 'auto',
-    degradation: own && screen ? (settings.screenHint === 'motion' ? 'maintain-framerate' : 'maintain-resolution') : want === 'high' ? 'maintain-resolution' : 'balanced',
+    maxBitrate: kbps ? kbps * 1000 : null, scale, codec: settings.videoCodec,
+    degradation: screen ? (settings.screenHint === 'motion' ? 'maintain-framerate' : 'maintain-resolution') : want === 'high' ? 'maintain-resolution' : 'balanced',
   };
 };
 
@@ -45,8 +45,7 @@ export const applyPeerVideo = (s, peer) => {
   if (!peer.pc || peer.pc.signalingState !== 'stable') return;
   for (const sender of peer.pc.getSenders()) {
     if (!sender.track || sender.track.kind !== 'video') continue;
-    const own = sender.track === ownTrack(s);
-    const plan = videoSenderPlan(s.audioSettings, { own, screen: own && s.screenSharing, want: peer.videoWant || 'auto' });
+    const plan = videoSenderPlan(s.audioSettings, { screen: sender.track === ownTrack(s) && s.screenSharing, want: peer.videoWant || 'auto' });
     applyVideoSender(sender, plan).then((codecOk) => {
       if (codecOk || s._codecWarned === plan.codec) return;
       s._codecWarned = plan.codec;

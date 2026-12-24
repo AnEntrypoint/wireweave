@@ -55,5 +55,5 @@ test('every wireweave machine builds, and a caller library still overrides', () 
   for (const built of Object.values(createFSM())) assert.ok(createActor(built).start().getSnapshot().value);
   const made = [];
   createFSM({ createMachine: (config) => { made.push(config); return createMachine(config); } });
-  assert.equal(made.length, 6);
+  assert.equal(made.length, 5);
 });
