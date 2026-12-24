@@ -165,7 +165,7 @@ export class StoreGuest extends EventTarget {
       let sending = false
       const stream = async () => {
         for (let at = 0; at < bytes.length && request.live(); at += CHUNK) {
-          while (request.live() && (this.data?.peers.get(this.store)?.dc?.bufferedAmount || 0) > BACKLOG) await new Promise((r) => setTimeout(r, 20))
+          while (request.live() && (this.data?.bufferedAmount(this.store) || 0) > BACKLOG) await new Promise((r) => setTimeout(r, 20))
           if (!request.live()) return
           if (!this._send(encodeStoreMessage({ t: 'body', id }, bytes.subarray(at, at + CHUNK)))) return request.fail(new Error('the connection to the store closed'))
           request.heard()

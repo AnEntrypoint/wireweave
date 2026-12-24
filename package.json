@@ -19,6 +19,7 @@
     "./mesh": "./src/mesh/node.js",
     "./mesh-plan": "./src/mesh/plan.js",
     "./port-map": "./src/port-map.js",
+    "./direct": "./src/direct.js",
     "./vad": "./src/vad/index.js",
     "./voice-thread": "./src/modules/voice-thread.js",
     "./data": "./src/data.js",

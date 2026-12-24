@@ -69,14 +69,15 @@ test('seal-clear: between two sealing sessions a relay holds no address, no pass
   } finally { await w.close() }
 })
 
-test('seal-old: a sealing session and one that cannot seal connect in plain, both ways round', async () => {
+test('seal-mixed: a session made with a seal and one made without connect, and no relay holds an address in the clear', async () => {
   for (const first of [true, false]) {
     const w = await world()
     try {
       const a = await w.side({ seals: first }); const b = await w.side({ seals: !first })
       await a.join(); await b.join()
       assert.ok(await connected(a, b))
-      assert.ok(JSON.stringify(w.server.events).includes(ADDRESS))
+      const held = JSON.stringify(w.server.events)
+      assert.ok(!held.includes(ADDRESS) && !held.includes('secretpassword') && !held.includes('secretanswer'))
     } finally { await w.close() }
   }
 })

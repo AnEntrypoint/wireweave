@@ -35,6 +35,7 @@ export const sendStream = () => {
     },
     get base() { return unacked.size ? unacked.keys().next().value : seq + 1; },
     get pending() { return unacked.size; },
+    get bytes() { return bytes; },
   };
 };
 

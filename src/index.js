@@ -15,6 +15,7 @@ export { Soundboard, createSoundboard } from './soundboard.js';
 export { createClipBus } from './clip-bus.js';
 export { builtinClips, pcmToWav } from './soundboard-builtin.js';
 export { DataSession, createDataSession } from './data.js';
+export { STUN_SERVERS, directMeasures } from './direct.js';
 export { sessionSeal, SEALED_SIGNAL } from './session-seal.js';
 export { presenceClaim, readPresenceClaim } from './presence-claim.js';
 export { TerminalGuest, createTerminalGuest } from './terminal-guest.js';

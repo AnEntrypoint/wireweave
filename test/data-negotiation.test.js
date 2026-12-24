@@ -1,5 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { createLinkage } from '../src/linkage.js'
 import { DataSession } from '../src/data.js'
 
 const low = '1'.repeat(64)
@@ -8,6 +9,7 @@ const high = '9'.repeat(64)
 const session = (me) => {
   const closed = []
   const held = Object.assign(Object.create(DataSession.prototype), {
+    links: createLinkage({ auth: { pubkey: me }, servers: () => [], connections: () => [] }),
     auth: { pubkey: me }, peers: new Map(), _publishSignal() {},
     _closePeer(pk) { closed.push(pk); this.peers.delete(pk) }, _scheduleReconnect() {}
   })

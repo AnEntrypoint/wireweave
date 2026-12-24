@@ -1,5 +1,6 @@
 import { test, mock } from 'node:test'
 import assert from 'node:assert/strict'
+import { createLinkage } from '../src/linkage.js'
 import { DataSession, PRESENCE_HELD_MAX } from '../src/data.js'
 
 const key = (n) => n.toString(16).padStart(12, '0').padEnd(64, '0')
@@ -9,6 +10,7 @@ const session = ({ allow = () => true } = {}) => {
   const closed = []
   const held = Object.assign(Object.create(DataSession.prototype), {
     auth: { pubkey: '8' + '0'.repeat(63) }, participants: new Map(), peers: new Map(), presenceSeen: new Map(),
+    links: createLinkage({ auth: { pubkey: '8' + '0'.repeat(63) }, servers: () => [], connections: () => [] }),
     sealers: new Set(), inbox: new Map(), retrySchedule: {}, seal: {}, _emit() {},
     _maybeConnect(pk) { if (allow(pk) && !this.peers.has(pk)) this.peers.set(pk, { pc: { connectionState: 'new' } }) },
     _closePeer(pk) { closed.push(pk); this.peers.delete(pk) }

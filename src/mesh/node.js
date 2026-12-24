@@ -455,7 +455,7 @@ export const createMesh = ({ self, room, pairSecret, sign, verify, clock = syste
     hosts: () => rankHosts(nodesNow()),
     coordinator: () => coordinator,
     settled: () => Promise.all([...peers.values()].flatMap((p) => [p.tx, p.rx]).concat([...fanning])),
-    pending: (pk) => peer(pk)?.out.pending || 0,
+    pendingBytes: (pk) => peer(pk)?.out.bytes || 0,
     status: () => ({ ...counts, loadKbps: Math.round(loadKbps()), coordinator: coordinator?.slice(0, 8) || null, plan: plan.n, peers: [...peers].map(([pk, p]) => ({ peer: pk.slice(0, 8), ...pathOf(pk), rtt: !p.nb || p.nb.rtt === null ? null : Math.round(p.nb.rtt) })) }),
     close() {
       closed = true;

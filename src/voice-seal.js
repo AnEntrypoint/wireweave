@@ -11,6 +11,8 @@ const KEY = /^[0-9a-f]{64}$/;
 const encoder = new TextEncoder();
 const hex = (bytes) => Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
 
+const STAY_SIGNED_KIND = 21059;
+
 export const voiceStay = (nostrTools) => {
   if (!nostrTools?.nip44 || !nostrTools.generateSecretKey) return null;
   let secret = nostrTools.generateSecretKey();
@@ -27,6 +29,11 @@ export const voiceStay = (nostrTools) => {
     forget(peer) { peers.delete(peer); },
     seals: (peer) => peers.has(peer),
     pairSecret: (peer) => (peers.has(peer) ? Uint8Array.from(keyFor(peers.get(peer))) : null),
+    sign: (body) => nostrTools.finalizeEvent({ kind: STAY_SIGNED_KIND, created_at: Math.floor(Date.now() / 1000), tags: [], content: JSON.stringify(body) }, secret),
+    signedBy(peer, event) {
+      if (!peers.has(peer) || event?.pubkey !== peers.get(peer).vk || !nostrTools.verifyEvent(structuredClone(event))) return null;
+      try { return JSON.parse(event.content); } catch { return null; }
+    },
     // The box, and the end of the signal's address, which says nothing about its kind: the same slot of the same pair
     // replaces itself.
     seal(peer, message, name) {
