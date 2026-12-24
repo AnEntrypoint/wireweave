@@ -272,7 +272,7 @@ export class DataSession extends EventTarget {
     const mark = presenceMark(event, data);
     const before = this.presenceSeen.get(event.pubkey);
     if (outOfOrder(before, mark)) return;
-    if (before?.since && mark.since && mark.since !== before.since) { this.links.forget(event.pubkey); this._closePeer(event.pubkey); }
+    if (this.links.mesh && before?.since && mark.since && mark.since !== before.since) { this.links.forget(event.pubkey); this._closePeer(event.pubkey); }
     if (data.action !== 'leave') this.links.learn(event.pubkey, data);
     this.presenceSeen.delete(event.pubkey);
     this.presenceSeen.set(event.pubkey, { ...mark, heard: Date.now() });
