@@ -396,6 +396,32 @@ const voiceForwarded = async () => {
   for (const client of [a, b]) check((await warningsOf(client)).length > 0, client.name + ' showed the TURN warning after C left');
 };
 
+const turnToForwarded = async () => {
+  createInternet();
+  await startTurn();
+  const relay = await startRelay();
+  const hosts = [createHost('a', 1, 'cone'), createHost('b', 2, 'cone'), createHost('c', 3, 'none')];
+  blockBetween(hosts[0], hosts[1]);
+  const [a, b, c] = await openAll(hosts);
+  const room = 'witness-' + scenario + '-' + Date.now();
+  const join = async (client) => { client.pubkey = await client.call('start', { relays: [relay], room, iceServers: ICE }); };
+  await Promise.all([join(a), join(b)]);
+  await until('A and B on TURN while nobody can forward', 240000, both(a, b, 'turn'));
+  await a.call('stream', b.pubkey);
+  await b.call('stream', a.pubkey);
+  await sleep(5000);
+  const joined = Date.now();
+  await join(c);
+  const via = (from, to) => async () => { const p = await pathOf(from, to); return p.path === 'forwarded' && p.via === c.pubkey; };
+  await until('A and B leave TURN for C', 150000, async () => (await via(a, b)()) && (await via(b, a)()));
+  measure({ offTurnMs: Date.now() - joined });
+  await sleep(30000);
+  check((await via(a, b)()) && (await via(b, a)()), 'A and B stay on C and off TURN');
+  measure({ gapAtoBms: await gapOf(b, a, joined), gapBtoAms: await gapOf(a, b, joined) });
+  await delivered(a, b, 'TURN to forwarded');
+  await delivered(b, a, 'TURN to forwarded');
+};
+
 const publicRelays = async () => {
   const [a, b] = await Promise.all([openClient('A'), openClient('B')]);
   const began = await enterRoom([a, b], PUBLIC_RELAYS, null);
@@ -406,7 +432,7 @@ const publicRelays = async () => {
   for (const client of [a, b]) check((await warningsOf(client)).length === 0, client.name + ' showed no TURN warning');
 };
 
-const SCENARIOS = { cone, symmetric, 'udp-blocked': udpBlocked, forwarded, 'voice-forwarded': voiceForwarded, mesh, public: publicRelays };
+const SCENARIOS = { cone, symmetric, 'udp-blocked': udpBlocked, forwarded, 'voice-forwarded': voiceForwarded, 'turn-to-forwarded': turnToForwarded, mesh, public: publicRelays };
 
 const dump = async () => {
   for (const client of clients.filter((c) => !c.gone)) {
