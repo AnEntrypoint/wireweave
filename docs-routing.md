@@ -17,8 +17,8 @@ TURN) links with those figures, upload budget, whether it forwards, metered, low
 and uptime. Summaries are flooded three hops, so they reach participants without a direct link.
 
 ## Plan
-One coordinator, chosen by every participant from the same summaries (most direct links, then steadiness, then key;
-the sitting one is kept unless another has two more links), computes a versioned, signed plan with the pure planner
+One coordinator, chosen by every participant from the same summaries (most direct links, then
+minutes of uptime on a doubling scale, then key), computes a versioned, signed plan with the pure planner
 in src/mesh/plan.js. The plan names a forwarder only for flows that should not go direct, per direction and per
 class: game (latency first), voice (latency and jitter), bulk (bandwidth). A sender follows it for what it sends.
 

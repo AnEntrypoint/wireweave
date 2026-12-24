@@ -90,12 +90,10 @@ export const planRoutes = (nodes, previous = new Map()) => {
   return routes;
 };
 
-export const electCoordinator = (nodes, current = null) => {
-  const ids = Object.keys(nodes);
+export const electCoordinator = (nodes) => {
   const degree = (id) => Object.keys(nodes[id].links || {}).filter((other) => nodes[other]).length;
-  const steadiness = (id) => Math.floor(Math.log2(1 + (nodes[id].uptime || 0) / 10000));
-  const best = ids.sort((a, b) => degree(b) - degree(a) || steadiness(b) - steadiness(a) || (a > b ? -1 : 1))[0] ?? null;
-  return current && nodes[current] && best && degree(best) <= degree(current) + 1 ? current : best;
+  const steadiness = (id) => Math.floor(Math.log2(1 + (nodes[id].uptime || 0) / 60000));
+  return Object.keys(nodes).sort((a, b) => degree(b) - degree(a) || steadiness(b) - steadiness(a) || (a > b ? -1 : 1))[0] ?? null;
 };
 
 export const rankHosts = (nodes) => {

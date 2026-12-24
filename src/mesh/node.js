@@ -51,7 +51,6 @@ export const createMesh = ({ self, room, pairSecret, sign, verify, clock = syste
   let wanted = { ...demand };
   let coordinator = null;
   let plan = { by: null, n: 0, routes: new Map() };
-  let myPlan = new Map();
   let summaryNumber = 0;
   const table = new Map();
   const fanning = new Set();
@@ -209,11 +208,10 @@ export const createMesh = ({ self, room, pairSecret, sign, verify, clock = syste
 
   const coordinate = () => {
     const nodes = nodesNow();
-    coordinator = electCoordinator(nodes, coordinator);
+    coordinator = electCoordinator(nodes);
     if (coordinator !== self) return;
-    const routes = planRoutes(nodes, myPlan);
-    const changed = routes.size !== myPlan.size || [...routes].some(([k, v]) => myPlan.get(k) !== v);
-    myPlan = routes;
+    const routes = planRoutes(nodes, plan.routes);
+    const changed = routes.size !== plan.routes.size || [...routes].some(([k, v]) => plan.routes.get(k) !== v);
     if (!changed && plan.by === self && clock.now() - sentPlan < PLAN_REPEAT_MS) return;
     sentPlan = clock.now();
     const n = plan.by === self ? plan.n + 1 : 1;
