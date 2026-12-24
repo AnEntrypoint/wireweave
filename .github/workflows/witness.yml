@@ -5,7 +5,11 @@ on:
     paths:
       - 'src/**'
       - 'test/witness/**'
+      - '.github/workflows/witness.yml'
   workflow_dispatch:
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   witness:
     runs-on: ubuntu-latest
