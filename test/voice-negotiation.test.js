@@ -10,7 +10,7 @@ const me = '1'.repeat(64)
 const them = '9'.repeat(64)
 const sdp = (u) => 'v=0\r\na=ice-ufrag:' + u + '\r\na=fingerprint:sha-256 AA\r\n'
 const cand = (u, n) => ({ candidate: 'candidate:' + n + ' 1 udp 1 10.0.0.1 ' + n + ' typ host', usernameFragment: u })
-const sealing = { stay: { open: (from, wrapper) => wrapper.body, hold() {}, take: () => [], seal: () => null, learn() {}, forget() {} }, mesh: null, routes: { admits: () => true, description: (pk, d) => d, iceServers: () => [] }, admit() {}, learn() {}, wire() {}, unwire() {}, forget() {}, takeOffer() {}, offerFlags: () => ({}), localCandidate() {}, stopResend() {}, connected() {} }
+const sealing = { stay: { open: (from, wrapper) => wrapper.body, hold() {}, take: () => [], seal: () => null, learn() {}, forget() {} }, mesh: null, routes: { admits: () => true, description: (pk, d) => d, iceServers: () => [] }, admit() {}, learn() {}, wire() {}, unwire() {}, forget() {}, takeOffer() {}, answerFailed: () => false, offerFlags: () => ({}), localCandidate() {}, stopResend() {}, connected() {} }
 const sealed = (body) => JSON.stringify({ v: 1, enc: SEALED_VOICE, box: 'x', body })
 const settle = () => new Promise((r) => setTimeout(r, 20))
 
