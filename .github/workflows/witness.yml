@@ -1,0 +1,32 @@
+name: witness
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'src/**'
+      - 'test/witness/**'
+  workflow_dispatch:
+jobs:
+  witness:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: [cone, symmetric, udp-blocked, forwarded, mesh, public]
+    env:
+      PLAYWRIGHT_BROWSERS_PATH: /home/runner/pw-browsers
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci
+      - run: npm install --no-save playwright@1.65.0
+      - run: npx playwright install --with-deps chromium
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y coturn nftables iproute2 iptables
+          sudo apt-get install -y "linux-modules-extra-$(uname -r)" || true
+          sudo systemctl stop coturn || true
+      - run: sudo env "PATH=$PATH" "PLAYWRIGHT_BROWSERS_PATH=$PLAYWRIGHT_BROWSERS_PATH" node test/witness/run.mjs ${{ matrix.scenario }}

@@ -1,0 +1,116 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>wireweave witness</title>
+<script type="importmap">
+{ "imports": {
+  "nostr-tools": "/nm/nostr-tools/lib/esm/index.js",
+  "@noble/ciphers/": "/nm/@noble/ciphers/",
+  "@noble/curves/": "/nm/@noble/curves/",
+  "@noble/hashes/": "/nm/@noble/hashes/",
+  "@scure/base": "/nm/@scure/base/index.js"
+} }
+</script>
+<script type="module">
+import * as nostrTools from 'nostr-tools';
+import { DataSession, setIceServers } from '/src/data.js';
+import { createFSM } from '/src/fsm.js';
+import { createRelayPool } from '/src/relay-pool.js';
+import { createAuth } from '/src/auth.js';
+
+const log = [];
+const push = (type, detail = {}) => log.push({ t: Date.now(), type, ...detail });
+const warn = console.warn.bind(console);
+console.warn = (...args) => { push('warn', { text: args.join(' ') }); warn(...args); };
+addEventListener('error', (e) => push('page-error', { text: String(e.message) }));
+addEventListener('unhandledrejection', (e) => push('page-error', { text: String(e.reason?.stack || e.reason) }));
+
+const hasTurn = (config) => (config?.iceServers || []).some((s) => [].concat(s.urls).some((u) => /^turns?:/.test(u)));
+const connections = [];
+const createPeerConnection = (config) => {
+  const pc = new RTCPeerConnection(config);
+  const id = connections.push(pc);
+  push('pc', { id, turn: hasTurn(config) });
+  const setConfiguration = pc.setConfiguration.bind(pc);
+  pc.setConfiguration = (next) => { push('config', { id, turn: hasTurn(next) }); return setConfiguration(next); };
+  const createOffer = pc.createOffer.bind(pc);
+  pc.createOffer = (options) => { push('offer', { id, restart: !!options?.iceRestart }); return createOffer(options); };
+  pc.addEventListener('icecandidate', (e) => {
+    const line = e.candidate?.candidate;
+    if (line) push('candidate', { id, kind: / typ (\w+)/.exec(line)?.[1] });
+  });
+  return pc;
+};
+
+let session = null;
+let pool = null;
+const streams = new Map();
+const inbox = new Map();
+const inboxOf = (pk) => inbox.get(pk) || inbox.set(pk, { reliable: [], lossy: [] }).get(pk);
+const encoder = new TextEncoder();
+const decoder = new TextDecoder();
+
+const start = async ({ relays, room, iceServers }) => {
+  if (iceServers) setIceServers(iceServers);
+  const auth = createAuth({ nostrTools });
+  auth.generateKey();
+  pool = createRelayPool({ relays, verifyEvent: nostrTools.verifyEvent });
+  pool.connect();
+  session = new DataSession({ fsm: createFSM(), relayPool: pool, auth, namespace: 'witness', createPeerConnection });
+  session.addEventListener('peer-path', ({ detail }) => push('path', { peer: detail.peerPubkey, path: detail.path, via: detail.via, why: detail.why }));
+  for (const name of ['peer-open', 'peer-close', 'peer-closed', 'peer-error', 'error']) {
+    session.addEventListener(name, ({ detail }) => push(name, { peer: detail.peerPubkey, text: detail.message, stage: detail.stage }));
+  }
+  session.addEventListener('data', ({ detail }) => {
+    const box = inboxOf(detail.peerPubkey);
+    if (detail.unreliable) box.lossy.push({ t: Date.now(), n: Number(decoder.decode(detail.data)) });
+    else box.reliable.push({ t: Date.now(), n: Number(detail.data) });
+  });
+  await session.connect(room, { displayName: 'witness' });
+  return auth.pubkey;
+};
+
+const stopStream = (pk) => {
+  const stream = streams.get(pk);
+  if (!stream) return null;
+  stream.timers.forEach(clearInterval);
+  stream.timers = [];
+  return { accepted: stream.reliable, lossy: stream.lossy };
+};
+
+const stream = (pk) => {
+  stopStream(pk);
+  const state = { reliable: 0, lossy: 0, timers: [] };
+  streams.set(pk, state);
+  state.timers.push(setInterval(() => { if (session.send(pk, String(state.reliable))) state.reliable += 1; }, 200));
+  state.timers.push(setInterval(() => { if (session.sendUnreliable(pk, encoder.encode(String(state.lossy)))) state.lossy += 1; }, 50));
+};
+
+const selected = async () => {
+  const out = [];
+  for (const pc of connections) {
+    if (pc.connectionState !== 'connected') continue;
+    const all = new Map();
+    (await pc.getStats()).forEach((r) => all.set(r.id, r));
+    for (const r of all.values()) {
+      if (r.type !== 'transport' || !r.selectedCandidatePairId) continue;
+      const pair = all.get(r.selectedCandidatePairId);
+      const local = all.get(pair?.localCandidateId);
+      const remote = all.get(pair?.remoteCandidateId);
+      out.push({ local: local?.candidateType, remote: remote?.candidateType, protocol: local?.protocol, relayProtocol: local?.relayProtocol });
+    }
+  }
+  return out;
+};
+
+window.witness = {
+  start,
+  stream,
+  stopStream,
+  selected,
+  path: (pk) => session.peerPath(pk),
+  log: () => log,
+  received: (pk) => inboxOf(pk),
+  leave: async () => { await session.disconnect(); pool.disconnect(); }
+};
+push('ready');
+</script>
